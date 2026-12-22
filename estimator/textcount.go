@@ -2,10 +2,8 @@ package estimator
 
 import (
 	"math"
-	"sync"
 
-	tiktoken "github.com/pkoukk/tiktoken-go"
-	tiktokenloader "github.com/pkoukk/tiktoken-go-loader"
+	"token-estimator/tokenizer"
 )
 
 // --------------------------------------------------------------------------- //
@@ -57,38 +55,14 @@ func ApproxTextTokens(text string, c TextCoefficients) int {
 }
 
 // --------------------------------------------------------------------------- //
-// tiktoken (OpenAI). Vocabularies are embedded in the binary, so counting
-// works offline. Encoders are built once and shared (they are read-only).
+// tiktoken (OpenAI). Uses the compact tokenizer package: vocabularies are
+// embedded in the binary (works offline) and loaded lazily on first use.
 // --------------------------------------------------------------------------- //
 
-func init() {
-	tiktoken.SetBpeLoader(tiktokenloader.NewOfflineLoader())
-}
-
-var (
-	encMu sync.Mutex
-	encs  = map[string]*tiktoken.Tiktoken{}
-)
-
-func encoding(name string) *tiktoken.Tiktoken {
-	encMu.Lock()
-	defer encMu.Unlock()
-	if e, ok := encs[name]; ok {
-		return e
-	}
-	e, err := tiktoken.GetEncoding(name)
-	if err != nil {
-		// Vocabularies are embedded; failure here is a build problem.
-		panic("tiktoken: cannot load " + name + ": " + err.Error())
-	}
-	encs[name] = e
-	return e
-}
-
-// WarmUp loads the tiktoken vocabularies ahead of the first request.
+// WarmUp loads the tokenizer vocabularies ahead of the first request.
 func WarmUp() {
-	encoding("o200k_base")
-	encoding("cl100k_base")
+	tokenizer.MustGet("o200k_base")
+	tokenizer.MustGet("cl100k_base")
 }
 
 var o200kPrefixes = []string{
@@ -112,5 +86,5 @@ func CountOpenAIText(text, model string) int {
 	if text == "" {
 		return 0
 	}
-	return len(encoding(EncodingNameFor(model)).EncodeOrdinary(text))
+	return tokenizer.MustGet(EncodingNameFor(model)).Count(text)
 }

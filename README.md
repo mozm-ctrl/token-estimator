@@ -24,6 +24,8 @@ go run ./cmd/token-estimator
 
 The service needs no API keys. Without them, every count is a local estimate. The tiktoken vocabularies (`o200k_base`, `cl100k_base`) are embedded in the binary, so OpenAI counting also works without internet access.
 
+Footprint (darwin-arm64): about 10 MB binary, about 8 MB physical memory when idle (18 MB RSS).
+
 Run the tests:
 
 ```bash
@@ -48,6 +50,7 @@ res, err := estimator.EstimateJSON(ctx, requestJSON, estimator.Options{UseOffici
 | `cmd/token-estimator` | `main` — HTTP server entry point |
 | `server` | HTTP handlers (`/health`, `/v1/tokens/estimate`) |
 | `estimator` | Detection, per-provider estimators, image parsing, official API calls |
+| `tokenizer` | Low-memory tiktoken (`o200k_base` / `cl100k_base`) used for OpenAI counts |
 
 ## API
 
@@ -153,7 +156,7 @@ Rules are checked in order. The first match wins.
 
 ## How each provider is estimated
 
-**OpenAI** uses tiktoken locally (Go port [`pkoukk/tiktoken-go`](https://github.com/pkoukk/tiktoken-go); its output is verified against Python tiktoken). The service never calls an OpenAI API.
+**OpenAI** uses tiktoken locally. The `tokenizer` package is a low-memory implementation that holds only one compact copy of each vocabulary (about 3 MB of heap, versus about 34 MB for tiktoken-go). Its token IDs are tested against tiktoken-go, which is a test-only dependency, on fixed samples and 4000 random strings. The service never calls an OpenAI API.
 - Text: gpt-4o, gpt-4.1, gpt-4.5, gpt-5 and o-series models use `o200k_base`. All other models use `cl100k_base`. Each message adds 3 tokens, and the reply primer adds 3 more. Role and name strings are tokenized, and a `name` field adds 1 token. These rules match the OpenAI cookbook.
 - Images:
   - `low` detail costs a fixed base amount.
