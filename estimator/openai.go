@@ -1,0 +1,170 @@
+package estimator
+
+import "math"
+
+// OpenAI bills roughly 10 tokens per second of gpt-4o audio input.
+const openAIAudioTokensPerSecond = 10
+
+func openAIMaxOutputTokens(body *Object) *int64 {
+	for _, key := range []string{"max_completion_tokens", "max_tokens", "max_output_tokens"} {
+		if v, ok := asInt(body.Get(key)); ok {
+			return &v
+		}
+	}
+	return nil
+}
+
+type openAIEstimator struct {
+	c     *Context
+	model string
+	bd    *Breakdown
+}
+
+func (e *openAIEstimator) count(text string) int { return CountOpenAIText(text, e.model) }
+
+func (e *openAIEstimator) imagePartTokens(part *Object) int {
+	var url, detail string
+	switch iu := part.Get("image_url").(type) {
+	case string:
+		url, detail = iu, "auto"
+	case *Object:
+		url = str(iu.Get("url"))
+		detail = str(pyOr(iu.Get("detail"), "auto"))
+	default:
+		return 0
+	}
+	var size *Size
+	if _, data, ok := ParseDataURL(url); ok {
+		size = sizePtr(SizeFromBase64(data))
+		if size == nil {
+			e.c.Warn("Could not parse base64 image header; assumed 1024x1024.")
+		}
+	} else if detail != "low" {
+		size = sizePtr(e.c.FetchImageSize(url))
+		if size == nil {
+			e.c.Warn("Image size unknown; assumed 1024x1024.")
+		}
+	}
+	return OpenAIImageTokens(size, detail, e.model)
+}
+
+func (e *openAIEstimator) content(content any) {
+	switch x := content.(type) {
+	case nil:
+		return
+	case string:
+		e.bd.Text += e.count(x)
+		return
+	case []any:
+		for _, p := range x {
+			if s, ok := asString(p); ok {
+				e.bd.Text += e.count(s)
+				continue
+			}
+			part, ok := asObject(p)
+			if !ok {
+				continue
+			}
+			e.part(part)
+		}
+	default:
+		e.bd.Text += e.count(toJSONText(content))
+	}
+}
+
+func (e *openAIEstimator) part(part *Object) {
+	switch ptype := str(part.Get("type")); ptype {
+	case "text", "input_text", "output_text", "refusal":
+		e.bd.Text += e.count(str(pyOr(part.Get("text"), part.Get("refusal"), "")))
+	case "image_url", "input_image":
+		if ptype == "input_image" && !part.Has("image_url") {
+			inner := NewObject()
+			inner.Set("url", firstPresent(part, "url", ""))
+			inner.Set("detail", firstPresent(part, "detail", "auto"))
+			wrapped := NewObject()
+			wrapped.Set("image_url", inner)
+			part = wrapped
+		}
+		e.bd.Image += e.imagePartTokens(part)
+	case "input_audio":
+		audio, _ := asObject(pyOr(part.Get("input_audio"), NewObject()))
+		dur := pyOr(audio.Get("duration"), audio.Get("duration_seconds"))
+		if f, ok := asFloat(dur); ok {
+			e.bd.Audio += int(math.RoundToEven(f * openAIAudioTokensPerSecond))
+		} else {
+			e.c.Warn("OpenAI input_audio without duration is not counted.")
+		}
+	case "file":
+		e.c.Warn("OpenAI file inputs (PDF etc.) are not counted locally.")
+	default:
+		e.bd.Text += e.count(toJSONText(part))
+	}
+}
+
+// firstPresent mirrors Python's d.get(key, default).
+func firstPresent(o *Object, key string, def any) any {
+	if o.Has(key) {
+		return o.Get(key)
+	}
+	return def
+}
+
+func estimateOpenAI(body *Object, c *Context) localEstimate {
+	modelVal := body.Get("model")
+	model, _ := asString(modelVal)
+	s := c.Settings
+	bd := &Breakdown{}
+	e := &openAIEstimator{c: c, model: model, bd: bd}
+
+	messages, _ := asList(pyOr(body.Get("messages"), []any{}))
+	for _, m := range messages {
+		msg, ok := asObject(m)
+		if !ok {
+			continue
+		}
+		bd.Overhead += s.OpenAITokensPerMessage
+		for _, key := range msg.Keys() {
+			value := msg.Get(key)
+			switch {
+			case key == "content":
+				e.content(value)
+			case key == "tool_calls":
+				if calls, ok := asList(value); ok {
+					for _, call := range calls {
+						callObj, _ := asObject(pyOr(call, NewObject()))
+						fn, _ := asObject(pyOr(callObj.Get("function"), NewObject()))
+						bd.Text += e.count(str(firstPresent(fn, "name", "")))
+						bd.Text += e.count(str(pyOr(firstPresent(fn, "arguments", ""), "")))
+					}
+				}
+			case key == "function_call":
+				if fc, ok := asObject(value); ok {
+					bd.Text += e.count(str(firstPresent(fc, "name", "")))
+					bd.Text += e.count(str(pyOr(firstPresent(fc, "arguments", ""), "")))
+				}
+			default:
+				// role, name, tool_call_id ... are tokenized as in the OpenAI cookbook.
+				if sv, ok := asString(value); ok {
+					bd.Overhead += e.count(sv)
+					if key == "name" {
+						bd.Overhead++
+					}
+				}
+			}
+		}
+	}
+	if len(messages) > 0 {
+		bd.Overhead += s.OpenAIReplyPriming
+	}
+
+	for _, key := range []string{"tools", "functions"} {
+		if defs := body.Get(key); truthy(defs) {
+			bd.Tools += e.count(toJSONText(defs))
+		}
+	}
+	if rf, ok := asObject(body.Get("response_format")); ok && str(rf.Get("type")) == "json_schema" {
+		bd.Tools += e.count(toJSONText(rf.Get("json_schema")))
+	}
+
+	return localEstimate{model: modelVal, breakdown: *bd, maxOutput: openAIMaxOutputTokens(body)}
+}

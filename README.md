@@ -1,6 +1,6 @@
 # token-estimator
 
-A small FastAPI service. You send it a native OpenAI, Claude (Anthropic) or Gemini request body, and it returns an estimate of how many **input tokens** that request will use.
+A small Go HTTP service (standard library `net/http`, single static binary). You send it a native OpenAI, Claude (Anthropic) or Gemini request body, and it returns an estimate of how many **input tokens** that request will use.
 
 ```
 request JSON → detect provider → split content (text / image / video) → count each part → total
@@ -8,22 +8,46 @@ request JSON → detect provider → split content (text / image / video) → co
 
 ## Quick start
 
-Requires Python 3.9 or later.
+Requires Go 1.22 or later.
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/uvicorn token_estimator.main:app --host 0.0.0.0 --port 8000
+go build -o token-estimator ./cmd/token-estimator
+./token-estimator                 # listens on :8000
+./token-estimator -addr :9000     # or set ADDR / PORT
 ```
 
-The service needs no API keys. Without them, every count is a local estimate.
+Or run it without building first:
+
+```bash
+go run ./cmd/token-estimator
+```
+
+The service needs no API keys. Without them, every count is a local estimate. The tiktoken vocabularies (`o200k_base`, `cl100k_base`) are embedded in the binary, so OpenAI counting also works without internet access.
 
 Run the tests:
 
 ```bash
-.venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -q
+go test ./...
 ```
+
+`estimator/testdata/golden.json` holds request bodies and the exact responses of the original Python implementation. The Go code must reproduce them exactly.
+
+### Use as a Go library
+
+```go
+import "token-estimator/estimator"
+
+res, err := estimator.EstimateJSON(ctx, requestJSON, estimator.Options{UseOfficial: true})
+// res.InputTokens, res.Breakdown, res.Method, res.Warnings
+```
+
+### Project layout
+
+| Path | Contents |
+|---|---|
+| `cmd/token-estimator` | `main` — HTTP server entry point |
+| `server` | HTTP handlers (`/health`, `/v1/tokens/estimate`) |
+| `estimator` | Detection, per-provider estimators, image parsing, official API calls |
 
 ## API
 
@@ -55,6 +79,8 @@ Response:
 - `max_output_tokens` is copied from `max_tokens`, `max_completion_tokens` or `generationConfig.maxOutputTokens`. The service does not estimate output tokens.
 - `warnings` is present only when part of the request could not be counted exactly. Examples: an image URL that failed to download, or a video with an unknown duration.
 
+Errors return `{"detail": "..."}`. Invalid JSON, a body that is not an object, or a bad query value returns 422. An unknown `provider` returns 400.
+
 ### `GET /health`
 
 Returns `{"status":"ok", "official_api": {"claude": bool, "gemini": bool}}`.
@@ -69,7 +95,7 @@ curl -s localhost:8000/v1/tokens/estimate -H 'Content-Type: application/json' -d
   "messages": [{"role": "user", "content": "你好"}],
   "temperature": 0.7
 }'
-# {"provider":"openai","model":"gpt-4o-mini","input_tokens":8,"breakdown":{"text":1,...,"overhead":7},"max_output_tokens":null,"method":"local_estimate"}
+# {"provider":"openai","model":"gpt-4o-mini","input_tokens":8,"breakdown":{"text":1,"image":0,"video":0,"audio":0,"tools":0,"overhead":7},"max_output_tokens":null,"method":"local_estimate"}
 ```
 
 With an image:
@@ -127,7 +153,7 @@ Rules are checked in order. The first match wins.
 
 ## How each provider is estimated
 
-**OpenAI** uses tiktoken locally. The service never calls an OpenAI API.
+**OpenAI** uses tiktoken locally (Go port [`pkoukk/tiktoken-go`](https://github.com/pkoukk/tiktoken-go); its output is verified against Python tiktoken). The service never calls an OpenAI API.
 - Text: gpt-4o, gpt-4.1, gpt-4.5, gpt-5 and o-series models use `o200k_base`. All other models use `cl100k_base`. Each message adds 3 tokens, and the reply primer adds 3 more. Role and name strings are tokenized, and a `name` field adds 1 token. These rules match the OpenAI cookbook.
 - Images:
   - `low` detail costs a fixed base amount.
@@ -181,6 +207,8 @@ All variables are optional.
 | `GEMINI_AUDIO_TOKENS_PER_SECOND` | `32` | Audio-only parts |
 | `IMAGE_FETCH_TIMEOUT` | `5` | Seconds |
 | `IMAGE_FETCH_MAX_BYTES` | `10485760` | Download cap |
+| `MAX_BODY_BYTES` | `67108864` | Request body cap (64 MB) |
+| `ADDR` / `PORT` | `:8000` | Listen address |
 
 ## Known limitations
 
