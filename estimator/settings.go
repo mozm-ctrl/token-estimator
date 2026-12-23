@@ -61,6 +61,8 @@ type Settings struct {
 	// Hidden system prompt Anthropic injects when `tools` are present.
 	ClaudeToolSystemPromptAuto int
 	ClaudeToolSystemPromptAny  int
+	// "" = by model name; "patch" (Claude 5+) or "legacy" (w*h/750).
+	ClaudeImageProfile string
 
 	// Media.
 	GeminiVideoTokensPerSecond float64
@@ -101,6 +103,7 @@ func LoadSettings() Settings {
 		GeminiTokensPerMessage:     envInt("GEMINI_TOKENS_PER_MESSAGE", 0),
 		ClaudeToolSystemPromptAuto: envInt("CLAUDE_TOOL_SYSTEM_PROMPT_AUTO", 346),
 		ClaudeToolSystemPromptAny:  envInt("CLAUDE_TOOL_SYSTEM_PROMPT_ANY", 313),
+		ClaudeImageProfile:         envStr("CLAUDE_IMAGE_PROFILE"),
 		GeminiVideoTokensPerSecond: envFloat("GEMINI_VIDEO_TOKENS_PER_SECOND", 263),
 		GeminiAudioTokensPerSecond: envFloat("GEMINI_AUDIO_TOKENS_PER_SECOND", 32),
 

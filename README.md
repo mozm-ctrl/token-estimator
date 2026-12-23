@@ -274,7 +274,8 @@ A body must contain a `messages` array, a Claude `system`, or Gemini `contents` 
   | Newline | 2.2288 / char | `CLAUDE_NEWLINE_TOKENS_PER_CHAR` |
 
   Each text value is rounded up separately. Every request adds 6 tokens of framing (`CLAUDE_TOKENS_PER_REQUEST`), and every message adds 2 more (`CLAUDE_TOKENS_PER_MESSAGE`), so a single-message request carries 8 tokens of overhead. Setting `CLAUDE_OTHER_CHARS_PER_TOKEN` switches back to the old two-coefficient formula (`cjk × CLAUDE_CJK_TOKENS_PER_CHAR + other chars / CLAUDE_OTHER_CHARS_PER_TOKEN`).
-- Images cost `ceil(w × h / 750)`. If the long edge is over 1568 px, the image is first scaled down proportionally. The cost is capped at 1600 tokens.
+- Images on Claude 5 models (`claude-opus-5*`, `claude-sonnet-5*`, `claude-haiku-5*`, `claude-fable-*` and any other name that is not Claude 3.x/4.x) cost one token per 28×28 patch plus 3 per image. The image is first scaled so its long edge is at most 2576 px, then shrunk further until the patch grid fits in 4784 patches (about 3.75 MP), so the maximum is 4787 tokens. This matched real gateway usage exactly on 14 sizes from 28×28 to 8000×1000, and is the same on opus-5-5, opus-5-6, sonnet-5-6, haiku-5-5 and fable-5-2.
+- Images on Claude 3.x/4.x cost `ceil(w × h / 750)`. If the long edge is over 1568 px, the image is first scaled down proportionally. The cost is capped at 1600 tokens. `CLAUDE_IMAGE_PROFILE=patch|legacy` forces one rule for every model.
 - Video blocks (`video`, `video_url`) are not counted, because Claude does not accept video input. A warning is returned.
 - Top-level `system` is counted, and so is `tools` (as JSON). When tools are present, the hidden tool system prompt adds 346 tokens, or 313 when `tool_choice` is `any` or `tool`.
 - If `ANTHROPIC_API_KEY` is set, the service calls `POST /v1/messages/count_tokens` instead. If that call fails, it falls back to the local estimate.

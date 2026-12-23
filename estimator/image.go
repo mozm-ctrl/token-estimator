@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -410,4 +411,73 @@ func sizePtr(s Size, ok bool) *Size {
 		return nil
 	}
 	return &s
+}
+
+// --------------------------------------------------------------------------- //
+// Claude 5+ high-resolution images
+// --------------------------------------------------------------------------- //
+
+// Measured on 2026-12-23 (OpenToken gateway /v1/messages usage) for
+// claude-opus-5-5, claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5 and
+// claude-fable-5-2, which all bill identically: the image is cut into 28x28
+// patches, each costs one token, plus 3 tokens per image. It is first scaled
+// so its long edge is <= 2576 px, then shrunk further (largest scale wins) until
+// the patch grid fits in 4784 patches (~3.75 MP). Every one of 14 sizes from
+// 28x28 to 8000x1000 matched exactly.
+const (
+	claudePatch           = 28
+	claudePatchMaxEdge    = 2576
+	claudePatchMaxPatches = 4784
+	claudePatchPerImage   = 3
+)
+
+// ClaudePatchImageTokens is the Claude 5+ rule. size nil -> the maximum.
+func ClaudePatchImageTokens(size *Size) int {
+	if size == nil {
+		return claudePatchMaxPatches + claudePatchPerImage
+	}
+	w, h := float64(size.W), float64(size.H)
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	grid := func(s float64) (int, int) {
+		// Small epsilon so 28*k/w*w lands on k, not k+1, after float error.
+		return int(math.Ceil(w*s/claudePatch - 1e-9)), int(math.Ceil(h*s/claudePatch - 1e-9))
+	}
+	s0 := math.Min(1, claudePatchMaxEdge/math.Max(w, h))
+	if gw, gh := grid(s0); gw*gh <= claudePatchMaxPatches {
+		return gw*gh + claudePatchPerImage
+	}
+	// The patch count only changes where a side crosses a multiple of 28 px;
+	// try those scales from largest to smallest and take the first that fits.
+	var cands []float64
+	for _, side := range []float64{w, h} {
+		for k := int(math.Ceil(side * s0 / claudePatch)); k >= 1; k-- {
+			if s := claudePatch * float64(k) / side; s <= s0 {
+				cands = append(cands, s)
+			}
+		}
+	}
+	sort.Sort(sort.Reverse(sort.Float64Slice(cands)))
+	for _, s := range cands {
+		if gw, gh := grid(s); gw*gh <= claudePatchMaxPatches {
+			return max(gw, 1)*max(gh, 1) + claudePatchPerImage
+		}
+	}
+	return 1 + claudePatchPerImage
+}
+
+// Claude 3.x / 4.x model names keep the legacy w*h/750 rule.
+var claudeLegacyImageRe = regexp.MustCompile(`^claude-(instant|2|3|(opus|sonnet|haiku)-4)([-.@]|$)`)
+
+// claudeUsesPatchImages reports whether a Claude model bills images with the
+// Claude 5+ patch rule. CLAUDE_IMAGE_PROFILE=patch|legacy forces one for every model.
+func claudeUsesPatchImages(model string, s Settings) bool {
+	switch strings.ToLower(s.ClaudeImageProfile) {
+	case "patch":
+		return true
+	case "legacy":
+		return false
+	}
+	return !claudeLegacyImageRe.MatchString(strings.ToLower(strings.TrimSpace(model)))
 }

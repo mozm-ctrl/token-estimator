@@ -8,8 +8,9 @@ func claudeMaxOutputTokens(body *Object) *int64 {
 }
 
 type claudeEstimator struct {
-	c  *Context
-	bd *Breakdown
+	c     *Context
+	bd    *Breakdown
+	patch bool // Claude 5+ high-resolution image billing
 }
 
 func (e *claudeEstimator) text(s string) int { return ApproxTextTokens(s, e.c.Settings.ClaudeText) }
@@ -21,15 +22,18 @@ func (e *claudeEstimator) imageBlockTokens(block *Object) int {
 	case "base64":
 		size = sizePtr(SizeFromBase64(str(firstPresent(source, "data", ""))))
 		if size == nil {
-			e.c.Warn("Could not parse base64 image header; assumed max (1600 tokens).")
+			e.c.Warn("Could not parse base64 image header; assumed the maximum image cost.")
 		}
 	case "url":
 		size = sizePtr(e.c.FetchImageSize(str(firstPresent(source, "url", ""))))
 		if size == nil {
-			e.c.Warn("Image size unknown; assumed max (1600 tokens).")
+			e.c.Warn("Image size unknown; assumed the maximum image cost.")
 		}
 	default:
-		e.c.Warn("Claude image source type '" + pyStr(stype) + "' not resolvable; assumed max (1600 tokens).")
+		e.c.Warn("Claude image source type '" + pyStr(stype) + "' not resolvable; assumed the maximum image cost.")
+	}
+	if e.patch {
+		return ClaudePatchImageTokens(size)
 	}
 	return ClaudeImageTokens(size)
 }
@@ -91,7 +95,7 @@ func (e *claudeEstimator) block(block *Object) {
 func estimateClaude(body *Object, c *Context) localEstimate {
 	s := c.Settings
 	bd := &Breakdown{}
-	e := &claudeEstimator{c: c, bd: bd}
+	e := &claudeEstimator{c: c, bd: bd, patch: claudeUsesPatchImages(str(pyOr(body.Get("model"), "")), s)}
 
 	bd.Overhead += s.ClaudeTokensPerRequest
 	e.content(body.Get("system"))
