@@ -156,3 +156,24 @@ func BenchmarkCount(b *testing.B) {
 		enc.Count(text)
 	}
 }
+
+func TestLazyLoadOnce(t *testing.T) {
+	if _, err := Get("p50k_base"); err == nil {
+		t.Fatal("p50k_base should not be embedded")
+	}
+	var wg sync.WaitGroup
+	encs := make([]*Encoding, 16)
+	for i := range encs {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); encs[i] = MustGet("cl100k_base") }(i)
+	}
+	wg.Wait()
+	for _, e := range encs {
+		if e != encs[0] {
+			t.Fatal("cl100k_base loaded more than once")
+		}
+	}
+	if !Loaded("cl100k_base") {
+		t.Fatal("Loaded should report cl100k_base")
+	}
+}

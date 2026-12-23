@@ -56,10 +56,12 @@ func ApproxTextTokens(text string, c TextCoefficients) int {
 
 // --------------------------------------------------------------------------- //
 // tiktoken (OpenAI). Uses the compact tokenizer package: vocabularies are
-// embedded in the binary (works offline) and loaded lazily on first use.
+// embedded in the binary (works offline, gzip-compressed) and each one is
+// decompressed the first time an OpenAI request needs it. The server does not
+// warm up, so Claude / Gemini-only deployments never pay for them.
 // --------------------------------------------------------------------------- //
 
-// WarmUp loads the tokenizer vocabularies ahead of the first request.
+// WarmUp loads both tokenizer vocabularies now instead of on first use.
 func WarmUp() {
 	tokenizer.MustGet("o200k_base")
 	tokenizer.MustGet("cl100k_base")

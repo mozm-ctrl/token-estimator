@@ -48,7 +48,7 @@ type Settings struct {
 	ImageFetchTimeout          float64 // seconds
 	ImageFetchMaxBytes         int
 
-	// HTTP server: maximum request body size.
+	// HTTP server: maximum request body size (enforced with http.MaxBytesReader).
 	MaxBodyBytes int64
 }
 
@@ -81,8 +81,19 @@ func LoadSettings() Settings {
 		GeminiAudioTokensPerSecond: envFloat("GEMINI_AUDIO_TOKENS_PER_SECOND", 32),
 		ImageFetchTimeout:          envFloat("IMAGE_FETCH_TIMEOUT", 5),
 		ImageFetchMaxBytes:         envInt("IMAGE_FETCH_MAX_BYTES", 10*1024*1024),
-		MaxBodyBytes:               int64(envInt("MAX_BODY_BYTES", 64*1024*1024)),
+		MaxBodyBytes:               maxBodyBytes(),
 	}
+}
+
+const defaultMaxBodyBytes = 20 * 1024 * 1024
+
+// maxBodyBytes reads MAX_BODY_BYTES; missing, invalid or non-positive values
+// use the 20 MB default.
+func maxBodyBytes() int64 {
+	if n := envInt("MAX_BODY_BYTES", defaultMaxBodyBytes); n > 0 {
+		return int64(n)
+	}
+	return defaultMaxBodyBytes
 }
 
 func envStr(name string) string { return strings.TrimSpace(os.Getenv(name)) }
