@@ -31,7 +31,7 @@ type Proxy struct {
 	// DumpDir, if set, receives each model-call request body (for debugging
 	// estimates). Bodies hold the conversation, so this is off by default.
 	DumpDir string
-	mu       sync.Mutex
+	mu      sync.Mutex
 }
 
 // ProxyRecord is one logged comparison.
