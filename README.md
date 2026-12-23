@@ -167,6 +167,12 @@ For Claude-format requests, `scripts/compare-claude.sh` does the same against an
 
 The Claude estimate is local (`official=false`), so the difference shows how far the character-based approximation is from the real count.
 
+To check many cases at once, `scripts/compare-batch.py` sends built-in Chinese, English, JSON, code and image cases (plus an optional `--video clip.mp4`) to the estimator and to the gateway for each model in `--models` (default `claude-opus-5-5,gemini-3.6-flash,gpt-4o`). It prints the time of each gateway call next to the estimate and the real count, so every row can be matched to the gateway's request log: same time, 1 output token.
+
+```bash
+./scripts/compare-batch.py --video clip.mp4
+```
+
 ## Calibrating the estimates
 
 `estimator/testdata/calibration.json` holds 53 text samples in these categories: short and long Chinese, short and long English, mixed Chinese/English, pretty-printed and single-line JSON, code, and multi-turn conversations. For each model, every sample records its real input token count and where that count came from. Models measured: `claude-opus-5-5`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`, `gpt-4o` and `gpt-4.1`.
