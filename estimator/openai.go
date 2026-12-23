@@ -26,7 +26,7 @@ func (e *openAIEstimator) imagePartTokens(part *Object) int {
 	var url, detail string
 	switch iu := part.Get("image_url").(type) {
 	case string:
-		url, detail = iu, "auto"
+		url, detail = iu, str(pyOr(part.Get("detail"), "auto")) // Responses input_image
 	case *Object:
 		url = str(iu.Get("url"))
 		detail = str(pyOr(iu.Get("detail"), "auto"))
@@ -122,7 +122,10 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 
 	messages, _ := asList(pyOr(body.Get("messages"), []any{}))
 	if isResponsesBody(body) {
-		messages = responsesToMessages(body, c)
+		var extra int
+		messages, extra = responsesToMessages(body, c)
+		bd.Overhead += extra
+		bd.Tools += responsesImplicitToolTokens(body, model)
 	}
 	for _, m := range messages {
 		msg, ok := asObject(m)

@@ -199,6 +199,13 @@ Without the two variables the page still estimates, but cannot send. `/chat/send
 
 Bodies for `POST /v1/responses` (`instructions` plus `input` as a string or a list of items), as sent by Codex and the newer OpenAI SDKs, are recognised as OpenAI. Each input item is counted like the equivalent Chat Completions message: messages, `function_call` / `function_call_output`, and reasoning summaries; encrypted reasoning is not counted and produces a warning. gpt-5.x and later use 2 reply-priming tokens instead of 3. Measured through the OpenToken gateway, gpt-4o matches exactly (text and images). gpt-5.5 / gpt-5.6-sol match exactly on single-turn text, are about 1% off on a Codex-style request (long instructions, tools, tool calls), about 7% low on short multi-turn chats, and about 10% high on images.
 
+Calibrated on real Codex desktop requests (gpt-5.6-sol), three things matter beyond plain text:
+- **Images on gpt-5.5+ / gpt-6:** 1.2 tokens per 32×32 patch. `detail: "original"` and `"auto"` keep full resolution; `"high"` first fits the long edge into 2048 px.
+- **Encrypted reasoning items** (`include: ["reasoning.encrypted_content"]`) are billed: about 1 token per 35 characters of `encrypted_content`.
+- **Hosted tools** are billed by a hidden prompt, not their JSON: `web_search` 4436 tokens on gpt-5.x (310 on gpt-4o), `image_generation` 342. A `web_search_call` item in the input adds the same prompt.
+
+On a 44,655-token Codex request (8 images, 29 reasoning items, web search and MCP tools) the estimate is 45,955 (+2.9%). It was −21% before these rules.
+
 The proxy also handles `…/responses`, streaming included. To compare Codex, set `base_url = "http://localhost:8001"` for its provider in `~/.codex/config.toml` while the proxy runs.
 
 ## Comparing live traffic (proxy mode)

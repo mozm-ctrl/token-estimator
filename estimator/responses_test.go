@@ -48,3 +48,42 @@ func TestResponsesBuiltinTools(t *testing.T) {
 		}
 	}
 }
+
+// Image-only cost on gpt-5.6-sol (real usage with the image minus without),
+// from images in a real Codex desktop request, 2026-12-23.
+func TestGPT5HiresImages(t *testing.T) {
+	cases := []struct {
+		w, h   float64
+		detail string
+		want   int
+	}{
+		{730, 374, "original", 332}, {1178, 182, "auto", 267}, {1258, 200, "high", 337},
+		{1564, 224, "original", 412}, {1702, 162, "original", 389},
+		{1170, 2532, "original", 3553}, {1170, 2532, "auto", 3553}, {1170, 2532, "high", 2305},
+		{800, 600, "auto", 570},
+	}
+	for _, c := range cases {
+		got := gpt5HiresImageTokens(c.w, c.h, c.detail)
+		if d := got - c.want; d < -1 || d > 1 {
+			t.Errorf("%vx%v %s: got %d want %d", c.w, c.h, c.detail, got, c.want)
+		}
+	}
+	if !gpt5HiresRe.MatchString("gpt-5.6-sol") || !gpt5HiresRe.MatchString("gpt-6.1-sol") || gpt5HiresRe.MatchString("gpt-5") || gpt5HiresRe.MatchString("gpt-5-mini") {
+		t.Error("gpt5HiresRe")
+	}
+}
+
+func TestResponsesReasoningAndSearchCall(t *testing.T) {
+	enc := make([]byte, 3540)
+	for i := range enc {
+		enc[i] = 'A'
+	}
+	body := `{"model":"gpt-5.6-sol","input":[{"type":"reasoning","summary":[],"encrypted_content":"` + string(enc) + `"},{"role":"user","content":"a"}]}`
+	if got := mustEstimate(t, body, Options{}).Breakdown.Overhead; got < 100 || got > 115 {
+		t.Errorf("reasoning overhead %d, want ~100 + framing", got)
+	}
+	body = `{"model":"gpt-5.6-sol","input":[{"type":"web_search_call","status":"completed","action":{"type":"search","query":"x"}},{"role":"user","content":"a"}]}`
+	if got := mustEstimate(t, body, Options{}).Breakdown.Tools; got != 4436 {
+		t.Errorf("web_search_call hidden prompt %d", got)
+	}
+}

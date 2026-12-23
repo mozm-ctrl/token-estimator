@@ -305,6 +305,9 @@ func OpenAIImageTokens(size *Size, detail, model string) int {
 	if size != nil {
 		w, h = float64(size.W), float64(size.H)
 	}
+	if gpt5HiresRe.MatchString(toLower(model)) && toLower(detail) != "low" {
+		return gpt5HiresImageTokens(w, h, detail)
+	}
 	if cost.Multiplier > 0 {
 		return openAIPatchTokens(w, h, cost)
 	}
@@ -480,4 +483,32 @@ func claudeUsesPatchImages(model string, s Settings) bool {
 		return false
 	}
 	return !claudeLegacyImageRe.MatchString(strings.ToLower(strings.TrimSpace(model)))
+}
+
+// gpt-5.5 and later (incl. gpt-6) bill images by 32x32 patches at 1.2 tokens
+// each. "high" first fits the long edge into 2048 px; "original" and "auto"
+// keep the full resolution. Measured 2026-12-23 via the OpenToken gateway on
+// gpt-5.6-sol: six sizes from 730x374 to 1170x2532 within 1 token.
+var gpt5HiresRe = regexp.MustCompile(`^gpt-(5\.([5-9]|\d\d)|[6-9])`)
+
+const (
+	gpt5PatchTokens = 1.2
+	gpt5HighMaxEdge = 2048
+	gpt5MaxPatches  = 10240 // not measured; large images are scaled to fit
+)
+
+func gpt5HiresImageTokens(w, h float64, detail string) int {
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	if toLower(detail) == "high" && math.Max(w, h) > gpt5HighMaxEdge {
+		r := gpt5HighMaxEdge / math.Max(w, h)
+		w, h = math.Floor(w*r), math.Floor(h*r)
+	}
+	patches := math.Ceil(w/32) * math.Ceil(h/32)
+	if patches > gpt5MaxPatches {
+		r := math.Sqrt(gpt5MaxPatches / patches)
+		patches = math.Ceil(w*r/32) * math.Ceil(h*r/32)
+	}
+	return int(math.Ceil(patches*gpt5PatchTokens - 1e-9))
 }
