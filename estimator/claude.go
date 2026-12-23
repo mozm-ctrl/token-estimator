@@ -57,6 +57,10 @@ func (e *claudeEstimator) content(content any) {
 }
 
 func (e *claudeEstimator) block(block *Object) {
+	if isVideoPart(block) {
+		warnUnsupportedVideo(e.c, "Claude")
+		return
+	}
 	switch str(block.Get("type")) {
 	case "text":
 		e.bd.Text += e.text(str(firstPresent(block, "text", "")))

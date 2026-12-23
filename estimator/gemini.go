@@ -38,6 +38,25 @@ func ParseDuration(v any) (float64, bool) {
 	return 0, false
 }
 
+// loadBodyVideoDuration reads the optional top-level `video_duration` field
+// (seconds, as a number or a "60s" string). The ?video_duration= query
+// parameter, when given, takes precedence over it.
+func (c *Context) loadBodyVideoDuration(body *Object) error {
+	if c.VideoDuration != nil || !body.Has("video_duration") {
+		return nil
+	}
+	raw := body.Get("video_duration")
+	if raw == nil {
+		return nil
+	}
+	d, ok := ParseDuration(raw)
+	if !ok || d < 0 || math.IsNaN(d) || math.IsInf(d, 0) {
+		return &ErrInvalidField{Field: "video_duration", Reason: "must be a number of seconds >= 0"}
+	}
+	c.VideoDuration = &d
+	return nil
+}
+
 func videoMetadata(part *Object) *Object {
 	vm, ok := asObject(pyOr(part.Get("videoMetadata"), part.Get("video_metadata"), NewObject()))
 	if !ok {
@@ -143,7 +162,8 @@ func (e *geminiEstimator) media(part, media *Object, isInline bool, fileData *Ob
 		}
 		if !ok {
 			e.c.Warn("Video duration not found in request (videoMetadata.startOffset/endOffset); " +
-				"video tokens counted as 0. Pass ?video_duration=<seconds> to include it.")
+				"video tokens counted as 0. Pass ?video_duration=<seconds> or a top-level " +
+				"\"video_duration\" field to include it.")
 			return
 		}
 		perSecond := s.GeminiVideoTokensPerSecond
