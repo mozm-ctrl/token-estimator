@@ -173,6 +173,17 @@ To check many cases at once, `scripts/compare-batch.py` sends built-in Chinese, 
 ./scripts/compare-batch.py --video clip.mp4
 ```
 
+## Chat page: see the estimate before sending
+
+Open `http://localhost:8000/chat` in a browser. It is a small chat box. While you type, or after you attach an image or video, it shows how many input tokens the request would use if sent now, including the earlier turns of the conversation. Nothing reaches a model until you press **Send**. Sending forwards exactly the estimated request to `GATEWAY_URL` with `GATEWAY_KEY` (Claude models to `/v1/messages`, others to `/v1/chat/completions`), and shows the reply with the gateway's real input count next to the estimate.
+
+```bash
+export GATEWAY_URL=https://gw.opentoken.io GATEWAY_KEY=sk-...
+./token-estimator      # then open http://localhost:8000/chat
+```
+
+Without the two variables the page still estimates, but cannot send. `/chat/send` only accepts requests from the same machine, because it spends the key held by the service.
+
 ## Interactive check
 
 `scripts/ask.py [model]` is a small prompt: type text, or drag an image or video file into the terminal, and it prints the local estimate. With `GATEWAY_URL` / `GATEWAY_KEY` set, it also sends the same request to the gateway (`max_tokens` 1) and prints the real count next to it.

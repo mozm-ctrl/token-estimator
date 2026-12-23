@@ -42,6 +42,7 @@ func New(client *http.Client) http.Handler {
 		}
 		handleEstimate(w, r, client)
 	})
+	registerChat(mux, nil)
 	return mux
 }
 
