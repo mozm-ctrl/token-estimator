@@ -121,6 +121,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		rec.Note = "estimate failed: " + err.Error()
 	}
+	// Print the estimate before the request is forwarded, so it is visibly
+	// known ahead of the gateway's answer; the comparison line follows later.
+	p.mu.Lock()
+	fmt.Fprintf(p.out, "%s %-22s ->   estimated %6d  (before sending to the gateway)\n", rec.Time, rec.Model, rec.Estimated)
+	p.mu.Unlock()
 	p.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), recKey{}, rec)))
 }
 
@@ -143,7 +148,7 @@ func (p *Proxy) finish(rec *ProxyRecord) {
 		note = "  [" + rec.Note + "]"
 	}
 	fmt.Fprintf(p.out, "%s %-22s %3d  estimated %6d  actual %6s%s  %s  out %d%s\n",
-		rec.Time, rec.Model, rec.Status, rec.Estimated, actual, cache, diff, rec.Output, note)
+		time.Now().Format("15:04:05"), rec.Model, rec.Status, rec.Estimated, actual, cache, diff, rec.Output, note)
 	if p.jsonl != nil {
 		b, _ := json.Marshal(rec)
 		p.jsonl.Write(append(b, '\n'))
