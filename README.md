@@ -156,6 +156,17 @@ export GATEWAY_KEY=sk-...
 # difference      : +0  (+0.0%)
 ```
 
+For Claude-format requests, `scripts/compare-claude.sh` does the same against an Anthropic-compatible gateway (`POST /v1/messages`). It forces `max_tokens` to 1, so each check costs about one output token. The actual input it prints is `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`, because gateways often show only the uncached part as "input":
+
+```bash
+./scripts/compare-claude.sh claude-req.json
+# estimated input : 13
+# actual input    : 15   (uncached 3 + cache read 10 + cache write 2)
+# difference      : -2  (-13.3%)
+```
+
+The Claude estimate is local (`official=false`), so the difference shows how far the character-based approximation is from the real count.
+
 ## Provider detection
 
 A body must contain a `messages` array, a Claude `system`, or Gemini `contents` / `systemInstruction`; otherwise the service returns 400. Then these rules are checked in order. The first match wins.
