@@ -533,13 +533,13 @@
   "gemini_mix": {
    "provider": "gemini",
    "model": "gemini-2.5-pro",
-   "input_tokens": 46,
+   "input_tokens": 45,
    "breakdown": {
-    "text": 28,
+    "text": 26,
     "image": 0,
     "video": 0,
     "audio": 0,
-    "tools": 18,
+    "tools": 19,
     "overhead": 0
    },
    "max_output_tokens": 64,
@@ -608,9 +608,9 @@
   "gemini_images": {
    "provider": "gemini",
    "model": null,
-   "input_tokens": 7279,
+   "input_tokens": 7278,
    "breakdown": {
-    "text": 2,
+    "text": 1,
     "image": 1806,
     "video": 5471,
     "audio": 0,

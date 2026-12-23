@@ -167,24 +167,42 @@ For Claude-format requests, `scripts/compare-claude.sh` does the same against an
 
 The Claude estimate is local (`official=false`), so the difference shows how far the character-based approximation is from the real count.
 
-## Calibrating Claude
+## Calibrating the estimates
 
-`estimator/testdata/claude_calibration.json` holds 53 samples: short and long Chinese, short and long English, mixed Chinese/English, pretty-printed and single-line JSON, code, and multi-turn conversations. Each sample records its real input token count and where that count came from. `TestClaudeCalibrationAccuracy` computes the mean absolute percentage error for the old and the current settings. It fails if the overall error goes above 15%, or if any category goes above 20%.
+`estimator/testdata/calibration.json` holds 53 text samples in these categories: short and long Chinese, short and long English, mixed Chinese/English, pretty-printed and single-line JSON, code, and multi-turn conversations. For each model, every sample records its real input token count and where that count came from. Models measured: `claude-opus-5-5`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`, `gpt-4o` and `gpt-4.1`.
 
-`scripts/calibrate.py` (Python 3, standard library only) measures the real counts and refits the coefficients:
+`go test ./estimator -run Calibration -v` prints the mean absolute percentage error (MAPE) per category, before and after calibration. The tests fail in these cases:
+- Claude or Gemini: the overall MAPE of any calibrated model goes above 15%, a category goes above 20% (Claude) or 35% (Gemini), or the result is no better than the old formula.
+- OpenAI: an estimate differs from the real `gpt-4o` / `gpt-4.1` usage at all.
+
+`scripts/calibrate.py` (Python 3, standard library only) measures the real counts and refits the coefficients. The provider comes from the model name.
 
 ```bash
-# Official count_tokens (preferred)
-export ANTHROPIC_API_KEY=sk-ant-...
-# …or an Anthropic-compatible gateway: billed /v1/messages usage, max_tokens=1,
-# 3 calls per sample, most common value kept
+# Official APIs are preferred when their keys are set:
+export ANTHROPIC_API_KEY=sk-ant-...       # Claude: /v1/messages/count_tokens
+export GEMINI_API_KEY=...                 # Gemini: models/{m}:countTokens
+# Otherwise, use a gateway's billed usage (max_tokens=1, 3 calls per sample, majority kept):
+# Claude uses /v1/messages; Gemini and OpenAI use /v1/chat/completions.
 export GATEWAY_URL=https://your-gateway.example.com GATEWAY_KEY=sk-...
 
-./scripts/calibrate.py measure --refresh --model claude-opus-5-5
-./scripts/calibrate.py fit      # prints suggested CLAUDE_* values and before/after error
+./scripts/calibrate.py measure --refresh --model claude-opus-5-5 --model gemini-3.6-flash --model gpt-4o
+./scripts/calibrate.py fit --model claude-opus-5-5     # prints suggested CLAUDE_* values
+./scripts/calibrate.py fit --model gemini-3.6-flash --model gemini-3.8-flash --model gemini-3.1-flash-lite   # joint GEMINI_* fit
 ```
 
-Keys are read only from the environment. They are never written to the sample file. The current defaults were measured through a gateway's `/v1/messages` usage, because no official key was available. That gateway's `count_tokens` is not reliable: it ignores images, for example. Repeated calls returned the same value for every sample. After a model update, rerun the two commands and copy the printed values into `estimator/settings.go`.
+Keys are read only from the environment. They are never written to the sample file.
+
+The current numbers come from the OpenToken gateway, because no official keys were available:
+- Claude: `/v1/messages` usage. The gateway's `count_tokens` was not used, because it under-counts.
+- Gemini: `/v1/chat/completions` usage. The native Gemini endpoints were not available on that plan.
+
+After a model update, rerun the commands and copy the printed values into `estimator/settings.go` (`claudeClassDefaults` / `geminiClassDefaults`).
+
+**Gemini models.** Single characters show that, through the OpenAI-compatible layer, Gemini has no message framing: `a` costs 1 token on 3.6/3.8-flash and 2 on 3.1-flash-lite. So `GEMINI_TOKENS_PER_MESSAGE` stays 0. Per model:
+- `gemini-3.6-flash` and `gemini-3.8-flash` returned identical counts on all 53 samples.
+- `gemini-3.1-flash-lite` differs by at most a couple of tokens.
+
+One shared set of `GEMINI_*` weights therefore covers all three, and per-model weights are not needed. `gemini-3.1-pro-preview` was measured but is left out of the fit, because its gateway counts look inconsistent: 32 of 53 match `gpt-4o` exactly, and the rest match the flash models.
 
 ## Provider detection
 
@@ -218,7 +236,7 @@ A body must contain a `messages` array, a Claude `system`, or Gemini `contents` 
 - `tools`, `functions` and `response_format.json_schema` are counted as compact JSON text.
 
 **Claude**
-- Text is estimated per character class, with weights fitted on real `claude-opus-5-5` counts (see [Calibrating Claude](#calibrating-claude)):
+- Text is estimated per character class, with weights fitted on real `claude-opus-5-5` counts (see [Calibrating the estimates](#calibrating-the-estimates)):
 
   | Class | Default weight | Variable |
   |---|---|---|
@@ -237,7 +255,17 @@ A body must contain a `messages` array, a Claude `system`, or Gemini `contents` 
 - If `ANTHROPIC_API_KEY` is set, the service calls `POST /v1/messages/count_tokens` instead. If that call fails, it falls back to the local estimate.
 
 **Gemini**
-- Text uses the old two-coefficient formula: 1 token per CJK character plus 1 token per 4 other characters, both configurable. It has **not** been calibrated, because no real Gemini counts were available. Set `GEMINI_API_KEY` for exact numbers.
+- Text uses the same character classes as Claude, but with its own `GEMINI_*` weights. They were fitted jointly on `gemini-3.6-flash`, `gemini-3.8-flash` and `gemini-3.1-flash-lite`:
+
+  | Class | Default weight | Variable |
+  |---|---|---|
+  | CJK character | 0.5541 / char | `GEMINI_CJK_TOKENS_PER_CHAR` |
+  | Word / letter | 0.6382 / word + 0.033 / char | `GEMINI_WORD_TOKENS_PER_WORD` / `GEMINI_LETTER_TOKENS_PER_CHAR` |
+  | Digit | 1.2154 / char | `GEMINI_DIGIT_TOKENS_PER_CHAR` |
+  | Punctuation and symbols | 0.4752 / char | `GEMINI_SYMBOL_TOKENS_PER_CHAR` |
+  | Space, tab / newline | 0.2915 / 2.1259 per char | `GEMINI_SPACE_TOKENS_PER_CHAR` / `GEMINI_NEWLINE_TOKENS_PER_CHAR` |
+
+  Gemini is much cheaper per Chinese character than Claude: about 0.55 tokens, against 1.13. There is no per-message overhead. Setting `GEMINI_OTHER_CHARS_PER_TOKEN` switches back to the old formula (1 token per CJK char + 1 per 4 other chars).
 - Images: if both sides are 384 px or less, the cost is 258 tokens. Larger images are split into 768×768 tiles at 258 tokens each.
 - Video costs about 263 tokens per second. The duration is read from `videoMetadata.startOffset` / `endOffset` first, then from the `video_duration` query param, then from a top-level `video_duration` field in the body (seconds, as a number or a string like `"60s"`). If neither is available, video is counted as 0 and a warning is returned. A custom `fps` adds 258 tokens for each extra frame per second.
 - If `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, the service calls `models/{model}:countTokens` instead. If that call fails, it falls back to the local estimate.
@@ -262,8 +290,11 @@ All variables are optional.
 | `CLAUDE_SYMBOL_TOKENS_PER_CHAR` | `0.6742` | Claude text: punctuation and symbols |
 | `CLAUDE_SPACE_TOKENS_PER_CHAR` / `CLAUDE_NEWLINE_TOKENS_PER_CHAR` | `0.1409` / `2.2288` | Claude text: whitespace |
 | `CLAUDE_OTHER_CHARS_PER_TOKEN` | – | If set, Claude uses the old formula: non-CJK chars per token |
-| `GEMINI_CJK_TOKENS_PER_CHAR` | `1.0` | Gemini text coefficient |
-| `GEMINI_OTHER_CHARS_PER_TOKEN` | `4.0` | Gemini text coefficient |
+| `GEMINI_CJK_TOKENS_PER_CHAR` | `0.5541` | Gemini text: tokens per CJK char |
+| `GEMINI_WORD_TOKENS_PER_WORD` / `GEMINI_LETTER_TOKENS_PER_CHAR` | `0.6382` / `0.033` | Gemini text: letters |
+| `GEMINI_DIGIT_TOKENS_PER_CHAR` / `GEMINI_SYMBOL_TOKENS_PER_CHAR` | `1.2154` / `0.4752` | Gemini text: digits, symbols |
+| `GEMINI_SPACE_TOKENS_PER_CHAR` / `GEMINI_NEWLINE_TOKENS_PER_CHAR` | `0.2915` / `2.1259` | Gemini text: whitespace |
+| `GEMINI_OTHER_CHARS_PER_TOKEN` | – | If set, Gemini uses the old formula: non-CJK chars per token |
 | `OPENAI_TOKENS_PER_MESSAGE` / `OPENAI_REPLY_PRIMING` | `3` / `3` | OpenAI framing |
 | `CLAUDE_TOKENS_PER_REQUEST` | `6` | Claude framing, once per request |
 | `CLAUDE_TOKENS_PER_MESSAGE` / `GEMINI_TOKENS_PER_MESSAGE` | `2` / `0` | Framing, per message |
@@ -279,7 +310,8 @@ All variables are optional.
 
 - **OpenAI text matches tiktoken exactly**, using the cookbook formula. Small differences from the API's billed `prompt_tokens` are possible, because OpenAI can change its framing tokens. Tool definitions are counted as JSON, but OpenAI renders them into a TypeScript-like format internally, so the tools count can be off by about 10–20%.
 - **Claude text** is an approximation without the official API. On the 53-sample calibration set (`claude-opus-5-5`), the mean absolute error is about 6% overall: 4–6% for Chinese, English, JSON and code, and about 12% for mixed Chinese/English. Before calibration it was about 36%, and 50%+ for JSON and code. Rare scripts and emoji are not in the set and are less accurate. Other Claude models use the same tokenizer family, but they were not measured. Set `ANTHROPIC_API_KEY` to get exact numbers.
-- **Gemini text** is not calibrated. It uses the old formula and is usually within about ±20–30%. Set `GEMINI_API_KEY` to get exact numbers.
+- **Gemini text** (calibration set, `gemini-3.6-flash` / `3.8-flash` / `3.1-flash-lite`): the overall MAPE is about 8–10%, against about 40% before calibration. English, JSON and code come out at 0–5%. Short Chinese strings, which are only 1–13 tokens, have the largest relative error, about 27–32%, but that is usually only 1–3 tokens. Multi-turn requests are about 23% on 3.6/3.8-flash, because the chat-completions layer adds a few tokens per turn. Pro models were not calibrated. Set `GEMINI_API_KEY` to get exact numbers.
+- **OpenAI** is exact: it matched real `gpt-4o` and `gpt-4.1` gateway usage on all 53 samples.
 - **Images** follow each provider's published formula. Image URLs that need authentication, or formats other than PNG, JPEG, GIF, WebP and BMP, fall back to a default size.
 - **Video, audio and PDF**: Gemini video uses the published average rate of about 263 tokens per second. PDFs and audio without a known duration are not counted locally and produce a warning.
 - Output tokens cannot be known in advance, so only the requested maximum is returned.

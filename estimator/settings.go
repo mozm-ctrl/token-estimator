@@ -10,11 +10,11 @@ import (
 
 // TextCoefficients drive the approximate (non-tiktoken) text counter.
 //
-// Without Classes (Gemini, or Claude with CLAUDE_OTHER_CHARS_PER_TOKEN set):
+// Without Classes (<PREFIX>_OTHER_CHARS_PER_TOKEN set):
 //
 //	tokens ≈ ceil(cjkChars*CJKTokensPerChar + otherChars/OtherCharsPerToken)
 //
-// With Classes (Claude default), every character class has its own weight:
+// With Classes (default for Claude and Gemini), every class has its own weight:
 //
 //	tokens ≈ ceil(cjk*CJK + words*Word + letters*Letter + digits*Digit +
 //	              symbols*Symbol + spaces*Space + newlines*Newline)
@@ -25,7 +25,7 @@ type TextCoefficients struct {
 }
 
 // ClassCoefficients are the per-class weights (tokens per unit). The defaults
-// come from scripts/calibrate.py fitted on estimator/testdata/claude_calibration.json.
+// come from scripts/calibrate.py fitted on estimator/testdata/calibration.json.
 type ClassCoefficients struct {
 	WordTokensPerWord    float64 // per run of letters (Latin, Cyrillic, ...)
 	LetterTokensPerChar  float64 // per letter, on top of the per-word cost
@@ -75,19 +75,16 @@ type Settings struct {
 // LoadSettings reads Settings from environment variables, falling back to defaults.
 func LoadSettings() Settings {
 	return Settings{
-		AnthropicAPIKey:    envStr("ANTHROPIC_API_KEY"),
-		GeminiAPIKey:       firstNonEmpty(envStr("GEMINI_API_KEY"), envStr("GOOGLE_API_KEY")),
-		AnthropicBaseURL:   firstNonEmpty(envStr("ANTHROPIC_BASE_URL"), "https://api.anthropic.com"),
-		GeminiBaseURL:      firstNonEmpty(envStr("GEMINI_BASE_URL"), "https://generativelanguage.googleapis.com"),
-		AnthropicVersion:   firstNonEmpty(envStr("ANTHROPIC_VERSION"), "2023-06-01"),
-		OfficialAPITimeout: envFloat("OFFICIAL_API_TIMEOUT", 10),
-		DefaultClaudeModel: firstNonEmpty(envStr("DEFAULT_CLAUDE_MODEL"), "claude-sonnet-4-5"),
-		DefaultGeminiModel: firstNonEmpty(envStr("DEFAULT_GEMINI_MODEL"), "gemini-2.5-flash"),
-		ClaudeText:         claudeTextCoefficients(),
-		GeminiText: TextCoefficients{
-			CJKTokensPerChar:   envFloat("GEMINI_CJK_TOKENS_PER_CHAR", 1.0),
-			OtherCharsPerToken: envFloat("GEMINI_OTHER_CHARS_PER_TOKEN", 4.0),
-		},
+		AnthropicAPIKey:            envStr("ANTHROPIC_API_KEY"),
+		GeminiAPIKey:               firstNonEmpty(envStr("GEMINI_API_KEY"), envStr("GOOGLE_API_KEY")),
+		AnthropicBaseURL:           firstNonEmpty(envStr("ANTHROPIC_BASE_URL"), "https://api.anthropic.com"),
+		GeminiBaseURL:              firstNonEmpty(envStr("GEMINI_BASE_URL"), "https://generativelanguage.googleapis.com"),
+		AnthropicVersion:           firstNonEmpty(envStr("ANTHROPIC_VERSION"), "2023-06-01"),
+		OfficialAPITimeout:         envFloat("OFFICIAL_API_TIMEOUT", 10),
+		DefaultClaudeModel:         firstNonEmpty(envStr("DEFAULT_CLAUDE_MODEL"), "claude-sonnet-4-5"),
+		DefaultGeminiModel:         firstNonEmpty(envStr("DEFAULT_GEMINI_MODEL"), "gemini-2.5-flash"),
+		ClaudeText:                 textCoefficients("CLAUDE", claudeClassDefaults),
+		GeminiText:                 textCoefficients("GEMINI", geminiClassDefaults),
 		OpenAITokensPerMessage:     envInt("OPENAI_TOKENS_PER_MESSAGE", 3),
 		OpenAIReplyPriming:         envInt("OPENAI_REPLY_PRIMING", 3),
 		ClaudeTokensPerMessage:     envInt("CLAUDE_TOKENS_PER_MESSAGE", 2),
@@ -114,24 +111,47 @@ func maxBodyBytes() int64 {
 	return defaultMaxBodyBytes
 }
 
-// claudeTextCoefficients returns the calibrated per-class model. Setting
-// CLAUDE_OTHER_CHARS_PER_TOKEN switches Claude back to the two-coefficient
-// formula (CJK + other chars), for anyone who tuned the old model.
-func claudeTextCoefficients() TextCoefficients {
-	c := TextCoefficients{CJKTokensPerChar: envFloat("CLAUDE_CJK_TOKENS_PER_CHAR", 1.1303)}
-	if envStr("CLAUDE_OTHER_CHARS_PER_TOKEN") != "" {
-		c.OtherCharsPerToken = envFloat("CLAUDE_OTHER_CHARS_PER_TOKEN", 4.0)
-		return c
+// classDefaults are the calibrated per-class weights for one provider; see
+// scripts/calibrate.py and estimator/testdata/calibration.json.
+type classDefaults struct {
+	CJK float64
+	ClassCoefficients
+}
+
+// Fitted on claude-opus-5-5.
+var claudeClassDefaults = classDefaults{1.1303, ClassCoefficients{
+	WordTokensPerWord: 0.6221, LetterTokensPerChar: 0.1959, DigitTokensPerChar: 0.7731,
+	SymbolTokensPerChar: 0.6742, SpaceTokensPerChar: 0.1409, NewlineTokensPerChar: 2.2288,
+}}
+
+// Fitted jointly on gemini-3.6-flash, gemini-3.8-flash and gemini-3.1-flash-lite.
+var geminiClassDefaults = classDefaults{0.5541, ClassCoefficients{
+	WordTokensPerWord: 0.6382, LetterTokensPerChar: 0.033, DigitTokensPerChar: 1.2154,
+	SymbolTokensPerChar: 0.4752, SpaceTokensPerChar: 0.2915, NewlineTokensPerChar: 2.1259,
+}}
+
+// textCoefficients reads the per-class model for one provider prefix
+// ("CLAUDE" or "GEMINI"). Setting <PREFIX>_OTHER_CHARS_PER_TOKEN switches back
+// to the old two-coefficient formula (CJK + other chars), with 1.0 CJK
+// tokens/char unless <PREFIX>_CJK_TOKENS_PER_CHAR is also set.
+func textCoefficients(prefix string, d classDefaults) TextCoefficients {
+	if envStr(prefix+"_OTHER_CHARS_PER_TOKEN") != "" {
+		return TextCoefficients{
+			CJKTokensPerChar:   envFloat(prefix+"_CJK_TOKENS_PER_CHAR", 1.0),
+			OtherCharsPerToken: envFloat(prefix+"_OTHER_CHARS_PER_TOKEN", 4.0),
+		}
 	}
-	c.Classes = &ClassCoefficients{
-		WordTokensPerWord:    envFloat("CLAUDE_WORD_TOKENS_PER_WORD", 0.6221),
-		LetterTokensPerChar:  envFloat("CLAUDE_LETTER_TOKENS_PER_CHAR", 0.1959),
-		DigitTokensPerChar:   envFloat("CLAUDE_DIGIT_TOKENS_PER_CHAR", 0.7731),
-		SymbolTokensPerChar:  envFloat("CLAUDE_SYMBOL_TOKENS_PER_CHAR", 0.6742),
-		SpaceTokensPerChar:   envFloat("CLAUDE_SPACE_TOKENS_PER_CHAR", 0.1409),
-		NewlineTokensPerChar: envFloat("CLAUDE_NEWLINE_TOKENS_PER_CHAR", 2.2288),
+	return TextCoefficients{
+		CJKTokensPerChar: envFloat(prefix+"_CJK_TOKENS_PER_CHAR", d.CJK),
+		Classes: &ClassCoefficients{
+			WordTokensPerWord:    envFloat(prefix+"_WORD_TOKENS_PER_WORD", d.WordTokensPerWord),
+			LetterTokensPerChar:  envFloat(prefix+"_LETTER_TOKENS_PER_CHAR", d.LetterTokensPerChar),
+			DigitTokensPerChar:   envFloat(prefix+"_DIGIT_TOKENS_PER_CHAR", d.DigitTokensPerChar),
+			SymbolTokensPerChar:  envFloat(prefix+"_SYMBOL_TOKENS_PER_CHAR", d.SymbolTokensPerChar),
+			SpaceTokensPerChar:   envFloat(prefix+"_SPACE_TOKENS_PER_CHAR", d.SpaceTokensPerChar),
+			NewlineTokensPerChar: envFloat(prefix+"_NEWLINE_TOKENS_PER_CHAR", d.NewlineTokensPerChar),
+		},
 	}
-	return c
 }
 
 func envStr(name string) string { return strings.TrimSpace(os.Getenv(name)) }

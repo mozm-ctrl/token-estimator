@@ -266,7 +266,7 @@ func TestClaudeImageFormula(t *testing.T) {
 func TestGeminiText(t *testing.T) {
 	res := mustEstimate(t, `{"model":"gemini-2.5-flash","systemInstruction":{"parts":[{"text":"Be brief."}]},
 		"contents":[{"role":"user","parts":[{"text":"你好"}]}],"generationConfig":{"maxOutputTokens":200}}`, Options{})
-	if res.Provider != "gemini" || res.Breakdown.Text != 5 || res.InputTokens != 5 { // ceil(9/4)=3 + 2 CJK
+	if res.Provider != "gemini" || res.Breakdown.Text != 5 || res.InputTokens != 5 { // "Be brief." ceil(2.27)=3 ; "你好" ceil(1.11)=2
 		t.Fatalf("unexpected %+v", res)
 	}
 	if res.MaxOutputTokens == nil || *res.MaxOutputTokens != 200 {
