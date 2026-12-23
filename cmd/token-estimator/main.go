@@ -31,6 +31,7 @@ func main() {
 	addr := flag.String("addr", defaultAddr, "listen address")
 	upstream := flag.String("proxy", os.Getenv("PROXY_UPSTREAM"), "gateway base URL; enables the comparison proxy")
 	proxyAddr := flag.String("proxy-addr", ":8001", "comparison proxy listen address")
+	proxyDump := flag.String("proxy-dump", "", "save each model-call request body to this directory (debugging)")
 	proxyLog := flag.String("proxy-log", "proxy-compare.jsonl", "append comparisons to this JSON-lines file (\"\" = off)")
 	flag.Parse()
 
@@ -44,6 +45,12 @@ func main() {
 		p, err := server.NewProxy(*upstream, os.Stdout, jsonl)
 		if err != nil {
 			log.Fatal(err)
+		}
+		if *proxyDump != "" {
+			if err := os.MkdirAll(*proxyDump, 0o700); err != nil {
+				log.Fatal(err)
+			}
+			p.DumpDir = *proxyDump
 		}
 		go func() {
 			if err := server.RunProxy(ctx, *proxyAddr, p); err != nil {

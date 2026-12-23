@@ -35,3 +35,16 @@ func TestResponsesMeasured(t *testing.T) {
 		}
 	}
 }
+
+// Hosted tools are billed by a hidden prompt, not by their JSON.
+func TestResponsesBuiltinTools(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"model":"gpt-5.6-sol","input":"a","tools":[{"type":"web_search"}]}`:       4443,
+		`{"model":"gpt-4o","input":"a","tools":[{"type":"web_search_preview"}]}`:    318,
+		`{"model":"gpt-5.6-sol","input":"a","tools":[{"type":"image_generation"}]}`: 349,
+	} {
+		if got := mustEstimate(t, body, Options{}).InputTokens; got != want {
+			t.Errorf("%s: got %d want %d", body, got, want)
+		}
+	}
+}

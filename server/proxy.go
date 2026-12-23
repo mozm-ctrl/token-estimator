@@ -28,6 +28,9 @@ type Proxy struct {
 	rp       *httputil.ReverseProxy
 	out      io.Writer // human-readable lines
 	jsonl    io.Writer // one JSON record per call; may be nil
+	// DumpDir, if set, receives each model-call request body (for debugging
+	// estimates). Bodies hold the conversation, so this is off by default.
+	DumpDir string
 	mu       sync.Mutex
 }
 
@@ -106,6 +109,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.ContentLength = int64(len(body))
 
 	rec := &ProxyRecord{Time: time.Now().Format("15:04:05"), Path: r.URL.Path, Estimated: -1, Actual: -1}
+	if p.DumpDir != "" {
+		name := fmt.Sprintf("%s/%s-%d.json", p.DumpDir, time.Now().Format("150405"), time.Now().UnixNano()%1000000)
+		if err := os.WriteFile(name, body, 0o600); err != nil {
+			log.Printf("proxy dump: %v", err)
+		}
+	}
 	var meta struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
