@@ -266,8 +266,24 @@ A body must contain a `messages` array, a Claude `system`, or Gemini `contents` 
   | Space, tab / newline | 0.2915 / 2.1259 per char | `GEMINI_SPACE_TOKENS_PER_CHAR` / `GEMINI_NEWLINE_TOKENS_PER_CHAR` |
 
   Gemini is much cheaper per Chinese character than Claude: about 0.55 tokens, against 1.13. There is no per-message overhead. Setting `GEMINI_OTHER_CHARS_PER_TOKEN` switches back to the old formula (1 token per CJK char + 1 per 4 other chars).
-- Images: if both sides are 384 px or less, the cost is 258 tokens. Larger images are split into 768×768 tiles at 258 tokens each.
-- Video costs about 263 tokens per second. The duration is read from `videoMetadata.startOffset` / `endOffset` first, then from the `video_duration` query param, then from a top-level `video_duration` field in the body (seconds, as a number or a string like `"60s"`). If neither is available, video is counted as 0 and a warning is returned. A custom `fps` adds 258 tokens for each extra frame per second.
+- **Images, video and audio follow one of three billing profiles, chosen from the model name.** The profiles were measured with a real 11.3 s 1280×720 H.264/AAC clip, 2–11 s trims of it, re-encodes at 82 KB–2.6 MB and 224p–720p, a video-only copy, AAC-only audio, and PNGs. Every one of the 50 measurements is within 2.1%, and the average error is 0.3% (`TestGeminiMediaMatchesMeasurements`).
+
+  | Profile | Models | Image | Video | Audio |
+  |---|---|---|---|---|
+  | `bytes` | `gemini-3.6*`, `gemini-3.8*`, `gemini-4*`, `gemini-helium*` | 1120 flat | `ceil(file bytes / 360)`, at least 258 | `ceil(file bytes / 421)` |
+  | `duration` | `gemini-3-*`, `gemini-3.0*`, `gemini-3.1*`, `gemini-3.5*` | 1065 flat | 64.2 / s of video track + 24.3 / s of its audio track | 25.2 / s |
+  | `legacy` | everything else (Gemini 2.x) | 258 per 768×768 tile (≤384×384 = 258) | 263 / s | 32 / s |
+
+  In the `bytes` profile, a video costs the same whatever its length or resolution: only the encoded file size matters. Re-encoding the 11.3 s clip from 2.6 MB to 226 KB cut its cost from 7306 to 630 tokens.
+- **Where the video duration comes from**, first match wins:
+  1. `videoMetadata.startOffset` / `endOffset`.
+  2. The MP4/MOV/M4A header of inline data, read from the box headers only. Nothing is decoded.
+  3. The `video_duration` query parameter.
+  4. A top-level `video_duration` field (seconds, as a number or a string like `"60s"`).
+
+  If none of these is available, video counts as 0 and a warning is returned.
+- In the `bytes` profile, a video given only as a URI (no inline data) or clipped with `videoMetadata` falls back to the per-second rate, with a warning. A custom `fps` adds 258 tokens for each extra frame per second.
+- Gemini models called with an OpenAI-style body (`messages`, as through a gateway's `/v1/chat/completions`) are counted too. Media in `image_url` / `file` / `video_url` data URLs and in `input_audio` parts are routed through the rules above.
 - If `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, the service calls `models/{model}:countTokens` instead. If that call fails, it falls back to the local estimate.
 
 **Image dimensions** come from the file header. The parser supports PNG, JPEG, GIF, WebP and BMP. Base64 data is decoded directly. For URLs, the service streams only enough bytes to read the header, with a timeout and a size cap. If the size cannot be determined, the service uses a fallback and adds a warning: 1024×1024 for OpenAI, 1600 tokens for Claude, one tile for Gemini.
@@ -301,6 +317,11 @@ All variables are optional.
 | `CLAUDE_TOOL_SYSTEM_PROMPT_AUTO` / `_ANY` | `346` / `313` | Hidden tool prompt |
 | `GEMINI_VIDEO_TOKENS_PER_SECOND` | `263` | Video rate |
 | `GEMINI_AUDIO_TOKENS_PER_SECOND` | `32` | Audio-only parts |
+| `GEMINI_MEDIA_PROFILE` | – | Force `bytes`, `duration` or `legacy` for every model |
+| `GEMINI_BYTES_IMAGE_TOKENS` / `GEMINI_VIDEO_BYTES_PER_TOKEN` / `GEMINI_AUDIO_BYTES_PER_TOKEN` | `1120` / `360` / `421` | `bytes` profile |
+| `GEMINI_DURATION_IMAGE_TOKENS` | `1065` | `duration` profile: per image |
+| `GEMINI_DURATION_VIDEO_TOKENS_PER_SECOND` / `GEMINI_DURATION_VIDEO_AUDIO_TOKENS_PER_SECOND` | `64.2` / `24.3` | `duration` profile: video track / its audio track |
+| `GEMINI_DURATION_AUDIO_TOKENS_PER_SECOND` | `25.2` | `duration` profile: audio-only parts |
 | `IMAGE_FETCH_TIMEOUT` | `5` | Seconds |
 | `IMAGE_FETCH_MAX_BYTES` | `10485760` | Download cap |
 | `MAX_BODY_BYTES` | `20971520` | Request body cap (20 MB), enforced with `http.MaxBytesReader` |
@@ -313,5 +334,5 @@ All variables are optional.
 - **Gemini text** (calibration set, `gemini-3.6-flash` / `3.8-flash` / `3.1-flash-lite`): the overall MAPE is about 8–10%, against about 40% before calibration. English, JSON and code come out at 0–5%. Short Chinese strings, which are only 1–13 tokens, have the largest relative error, about 27–32%, but that is usually only 1–3 tokens. Multi-turn requests are about 23% on 3.6/3.8-flash, because the chat-completions layer adds a few tokens per turn. Pro models were not calibrated. Set `GEMINI_API_KEY` to get exact numbers.
 - **OpenAI** is exact: it matched real `gpt-4o` and `gpt-4.1` gateway usage on all 53 samples.
 - **Images** follow each provider's published formula. Image URLs that need authentication, or formats other than PNG, JPEG, GIF, WebP and BMP, fall back to a default size.
-- **Video, audio and PDF**: Gemini video uses the published average rate of about 263 tokens per second. PDFs and audio without a known duration are not counted locally and produce a warning.
+- **Gemini video, audio and images** match the measured gateway billing within about 2%. These rules were measured through one gateway, OpenToken `/v1/chat/completions`, on 2026-12-23. The `bytes` rule in particular looks like that gateway's own pricing, so another gateway or Google's API may bill differently. Rerun the measurements, or set `GEMINI_API_KEY`, if your billing source differs. Only H.264/AAC MP4 was tested; other codecs and containers (WebM, MKV) cannot be read for duration. PDFs, and audio without a known duration, are not counted locally and produce a warning.
 - Output tokens cannot be known in advance, so only the requested maximum is returned.

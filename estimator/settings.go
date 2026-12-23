@@ -65,8 +65,17 @@ type Settings struct {
 	// Media.
 	GeminiVideoTokensPerSecond float64
 	GeminiAudioTokensPerSecond float64
-	ImageFetchTimeout          float64 // seconds
-	ImageFetchMaxBytes         int
+	// Gemini media billing by model family; see gemini_media.go.
+	GeminiMediaProfile                      string // "" = by model name
+	GeminiBytesImageTokens                  int
+	GeminiVideoBytesPerToken                float64
+	GeminiAudioBytesPerToken                float64
+	GeminiDurationImageTokens               int
+	GeminiDurationVideoTokensPerSecond      float64
+	GeminiDurationVideoAudioTokensPerSecond float64
+	GeminiDurationAudioTokensPerSecond      float64
+	ImageFetchTimeout                       float64 // seconds
+	ImageFetchMaxBytes                      int
 
 	// HTTP server: maximum request body size (enforced with http.MaxBytesReader).
 	MaxBodyBytes int64
@@ -94,9 +103,18 @@ func LoadSettings() Settings {
 		ClaudeToolSystemPromptAny:  envInt("CLAUDE_TOOL_SYSTEM_PROMPT_ANY", 313),
 		GeminiVideoTokensPerSecond: envFloat("GEMINI_VIDEO_TOKENS_PER_SECOND", 263),
 		GeminiAudioTokensPerSecond: envFloat("GEMINI_AUDIO_TOKENS_PER_SECOND", 32),
-		ImageFetchTimeout:          envFloat("IMAGE_FETCH_TIMEOUT", 5),
-		ImageFetchMaxBytes:         envInt("IMAGE_FETCH_MAX_BYTES", 10*1024*1024),
-		MaxBodyBytes:               maxBodyBytes(),
+
+		GeminiMediaProfile:                      envStr("GEMINI_MEDIA_PROFILE"),
+		GeminiBytesImageTokens:                  envInt("GEMINI_BYTES_IMAGE_TOKENS", 1120),
+		GeminiVideoBytesPerToken:                envFloat("GEMINI_VIDEO_BYTES_PER_TOKEN", 360),
+		GeminiAudioBytesPerToken:                envFloat("GEMINI_AUDIO_BYTES_PER_TOKEN", 421),
+		GeminiDurationImageTokens:               envInt("GEMINI_DURATION_IMAGE_TOKENS", 1065),
+		GeminiDurationVideoTokensPerSecond:      envFloat("GEMINI_DURATION_VIDEO_TOKENS_PER_SECOND", 64.2),
+		GeminiDurationVideoAudioTokensPerSecond: envFloat("GEMINI_DURATION_VIDEO_AUDIO_TOKENS_PER_SECOND", 24.3),
+		GeminiDurationAudioTokensPerSecond:      envFloat("GEMINI_DURATION_AUDIO_TOKENS_PER_SECOND", 25.2),
+		ImageFetchTimeout:                       envFloat("IMAGE_FETCH_TIMEOUT", 5),
+		ImageFetchMaxBytes:                      envInt("IMAGE_FETCH_MAX_BYTES", 10*1024*1024),
+		MaxBodyBytes:                            maxBodyBytes(),
 	}
 }
 
