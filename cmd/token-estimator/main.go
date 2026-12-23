@@ -1,8 +1,10 @@
 // Command token-estimator runs the token estimation HTTP service.
 //
-//	token-estimator [-addr :8000]
+//	token-estimator [-addr :8000] [-proxy https://gateway.example.com [-proxy-addr :8001] [-proxy-log proxy-compare.jsonl]]
 //
 // The listen address can also be set with the ADDR or PORT environment variable.
+// With -proxy (or PROXY_UPSTREAM), a second listener forwards every request to
+// that gateway unchanged and logs the local estimate next to the real usage.
 package main
 
 import (
@@ -27,7 +29,28 @@ func main() {
 		defaultAddr = ":" + v
 	}
 	addr := flag.String("addr", defaultAddr, "listen address")
+	upstream := flag.String("proxy", os.Getenv("PROXY_UPSTREAM"), "gateway base URL; enables the comparison proxy")
+	proxyAddr := flag.String("proxy-addr", ":8001", "comparison proxy listen address")
+	proxyLog := flag.String("proxy-log", "proxy-compare.jsonl", "append comparisons to this JSON-lines file (\"\" = off)")
 	flag.Parse()
+
+	ctx, cancelProxy := context.WithCancel(context.Background())
+	defer cancelProxy()
+	if *upstream != "" {
+		jsonl, err := server.OpenProxyLog(*proxyLog)
+		if err != nil {
+			log.Fatal(err)
+		}
+		p, err := server.NewProxy(*upstream, os.Stdout, jsonl)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() {
+			if err := server.RunProxy(ctx, *proxyAddr, p); err != nil {
+				log.Fatal(err)
+			}
+		}()
+	}
 
 	srv := &http.Server{
 		Addr:              *addr,
@@ -45,7 +68,8 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	cancelProxy()
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(ctx)
+	_ = srv.Shutdown(sctx)
 }

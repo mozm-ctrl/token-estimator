@@ -173,6 +173,25 @@ To check many cases at once, `scripts/compare-batch.py` sends built-in Chinese, 
 ./scripts/compare-batch.py --video clip.mp4
 ```
 
+## Comparing live traffic (proxy mode)
+
+To see how the estimate compares with real billing on your own traffic, start the service with `-proxy <gateway URL>`. A second listener (default `:8001`) then forwards every request to that gateway unchanged, streaming included. Point your client's base URL at it instead of the gateway.
+
+```bash
+./token-estimator -proxy https://gw.opentoken.io      # estimator on :8000, proxy on :8001
+export ANTHROPIC_BASE_URL=http://localhost:8001       # e.g. Claude Code / Anthropic SDKs
+# OpenAI-compatible clients: base URL http://localhost:8001/v1
+```
+
+For every `POST …/v1/messages` and `…/chat/completions`, the proxy estimates the input locally before forwarding. It then reads the real input usage from the gateway's response, plain JSON or stream, and prints one line per call:
+
+```
+17:03:31 claude-opus-5-5        200  estimated     16  actual     15  +6.7%  out 18
+17:03:34 gemini-3.6-flash       200  estimated      4  actual      5  -20.0%  out 5
+```
+
+For Claude, `actual` is `input_tokens + cache read + cache write`. For chat completions, it is `prompt_tokens`. Streaming chat completions only report usage when the request has `"stream_options":{"include_usage":true}`. Each call is also appended to `proxy-compare.jsonl` (`-proxy-log ""` turns that off). Other paths, such as `/v1/models`, are passed through without logging. API keys are forwarded but never logged. `PROXY_UPSTREAM` can be used instead of `-proxy`, and `-proxy-addr` changes the port.
+
 ## Calibrating the estimates
 
 `estimator/testdata/calibration.json` holds 53 text samples in these categories: short and long Chinese, short and long English, mixed Chinese/English, pretty-printed and single-line JSON, code, and multi-turn conversations. For each model, every sample records its real input token count and where that count came from. Models measured: `claude-opus-5-5`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`, `gpt-4o` and `gpt-4.1`.
