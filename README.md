@@ -143,6 +143,19 @@ curl -s 'localhost:8000/v1/tokens/estimate' -H 'Content-Type: application/json' 
 
 If the request has no `videoMetadata`, add `?video_duration=60`.
 
+## Checking accuracy against a real gateway
+
+`scripts/compare.sh` sends the same OpenAI-format request to the estimator and to an OpenAI-compatible gateway. It then prints the estimate next to the gateway's real `usage.prompt_tokens`:
+
+```bash
+export GATEWAY_URL=https://your-gateway.example.com
+export GATEWAY_KEY=sk-...
+./scripts/compare.sh req.json
+# estimated input : 25
+# actual input    : 25   (cached 0)
+# difference      : +0  (+0.0%)
+```
+
 ## Provider detection
 
 Rules are checked in order. The first match wins.
