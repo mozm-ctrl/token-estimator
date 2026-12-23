@@ -93,6 +93,7 @@ func estimateClaude(body *Object, c *Context) localEstimate {
 	bd := &Breakdown{}
 	e := &claudeEstimator{c: c, bd: bd}
 
+	bd.Overhead += s.ClaudeTokensPerRequest
 	e.content(body.Get("system"))
 
 	messages, _ := asList(pyOr(body.Get("messages"), []any{}))

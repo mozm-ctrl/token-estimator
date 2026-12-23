@@ -167,6 +167,25 @@ For Claude-format requests, `scripts/compare-claude.sh` does the same against an
 
 The Claude estimate is local (`official=false`), so the difference shows how far the character-based approximation is from the real count.
 
+## Calibrating Claude
+
+`estimator/testdata/claude_calibration.json` holds 53 samples: short and long Chinese, short and long English, mixed Chinese/English, pretty-printed and single-line JSON, code, and multi-turn conversations. Each sample records its real input token count and where that count came from. `TestClaudeCalibrationAccuracy` computes the mean absolute percentage error for the old and the current settings. It fails if the overall error goes above 15%, or if any category goes above 20%.
+
+`scripts/calibrate.py` (Python 3, standard library only) measures the real counts and refits the coefficients:
+
+```bash
+# Official count_tokens (preferred)
+export ANTHROPIC_API_KEY=sk-ant-...
+# …or an Anthropic-compatible gateway: billed /v1/messages usage, max_tokens=1,
+# 3 calls per sample, most common value kept
+export GATEWAY_URL=https://your-gateway.example.com GATEWAY_KEY=sk-...
+
+./scripts/calibrate.py measure --refresh --model claude-opus-5-5
+./scripts/calibrate.py fit      # prints suggested CLAUDE_* values and before/after error
+```
+
+Keys are read only from the environment. They are never written to the sample file. The current defaults were measured through a gateway's `/v1/messages` usage, because no official key was available. That gateway's `count_tokens` is not reliable: it ignores images, for example. Repeated calls returned the same value for every sample. After a model update, rerun the two commands and copy the printed values into `estimator/settings.go`.
+
 ## Provider detection
 
 A body must contain a `messages` array, a Claude `system`, or Gemini `contents` / `systemInstruction`; otherwise the service returns 400. Then these rules are checked in order. The first match wins.
@@ -199,14 +218,26 @@ A body must contain a `messages` array, a Claude `system`, or Gemini `contents` 
 - `tools`, `functions` and `response_format.json_schema` are counted as compact JSON text.
 
 **Claude**
-- Text is estimated from character counts. The default is 1 token per CJK character plus 1 token per 4 other characters. Both coefficients are configurable.
+- Text is estimated per character class, with weights fitted on real `claude-opus-5-5` counts (see [Calibrating Claude](#calibrating-claude)):
+
+  | Class | Default weight | Variable |
+  |---|---|---|
+  | CJK character (Chinese, Japanese kana, Hangul, full-width forms) | 1.1303 / char | `CLAUDE_CJK_TOKENS_PER_CHAR` |
+  | Word (run of letters, any script) | 0.6221 / word | `CLAUDE_WORD_TOKENS_PER_WORD` |
+  | Letter, on top of the word cost | 0.1959 / char | `CLAUDE_LETTER_TOKENS_PER_CHAR` |
+  | Digit | 0.7731 / char | `CLAUDE_DIGIT_TOKENS_PER_CHAR` |
+  | Punctuation and symbols (`{}[]":,` …) | 0.6742 / char | `CLAUDE_SYMBOL_TOKENS_PER_CHAR` |
+  | Space, tab | 0.1409 / char | `CLAUDE_SPACE_TOKENS_PER_CHAR` |
+  | Newline | 2.2288 / char | `CLAUDE_NEWLINE_TOKENS_PER_CHAR` |
+
+  Each text value is rounded up separately. Every request adds 6 tokens of framing (`CLAUDE_TOKENS_PER_REQUEST`), and every message adds 2 more (`CLAUDE_TOKENS_PER_MESSAGE`), so a single-message request carries 8 tokens of overhead. Setting `CLAUDE_OTHER_CHARS_PER_TOKEN` switches back to the old two-coefficient formula (`cjk × CLAUDE_CJK_TOKENS_PER_CHAR + other chars / CLAUDE_OTHER_CHARS_PER_TOKEN`).
 - Images cost `ceil(w × h / 750)`. If the long edge is over 1568 px, the image is first scaled down proportionally. The cost is capped at 1600 tokens.
 - Video blocks (`video`, `video_url`) are not counted, because Claude does not accept video input. A warning is returned.
 - Top-level `system` is counted, and so is `tools` (as JSON). When tools are present, the hidden tool system prompt adds 346 tokens, or 313 when `tool_choice` is `any` or `tool`.
 - If `ANTHROPIC_API_KEY` is set, the service calls `POST /v1/messages/count_tokens` instead. If that call fails, it falls back to the local estimate.
 
 **Gemini**
-- Text uses the same approximation as Claude, with its own configurable coefficients.
+- Text uses the old two-coefficient formula: 1 token per CJK character plus 1 token per 4 other characters, both configurable. It has **not** been calibrated, because no real Gemini counts were available. Set `GEMINI_API_KEY` for exact numbers.
 - Images: if both sides are 384 px or less, the cost is 258 tokens. Larger images are split into 768×768 tiles at 258 tokens each.
 - Video costs about 263 tokens per second. The duration is read from `videoMetadata.startOffset` / `endOffset` first, then from the `video_duration` query param, then from a top-level `video_duration` field in the body (seconds, as a number or a string like `"60s"`). If neither is available, video is counted as 0 and a warning is returned. A custom `fps` adds 258 tokens for each extra frame per second.
 - If `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, the service calls `models/{model}:countTokens` instead. If that call fails, it falls back to the local estimate.
@@ -225,12 +256,17 @@ All variables are optional.
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Proxy / gateway |
 | `DEFAULT_CLAUDE_MODEL` / `DEFAULT_GEMINI_MODEL` | `claude-sonnet-4-5` / `gemini-2.5-flash` | Used when the body has no `model` |
 | `OFFICIAL_API_TIMEOUT` | `10` | Seconds |
-| `CLAUDE_CJK_TOKENS_PER_CHAR` | `1.0` | Claude text coefficient |
-| `CLAUDE_OTHER_CHARS_PER_TOKEN` | `4.0` | Claude text coefficient |
+| `CLAUDE_CJK_TOKENS_PER_CHAR` | `1.1303` | Claude text: tokens per CJK char |
+| `CLAUDE_WORD_TOKENS_PER_WORD` / `CLAUDE_LETTER_TOKENS_PER_CHAR` | `0.6221` / `0.1959` | Claude text: letters |
+| `CLAUDE_DIGIT_TOKENS_PER_CHAR` | `0.7731` | Claude text: digits |
+| `CLAUDE_SYMBOL_TOKENS_PER_CHAR` | `0.6742` | Claude text: punctuation and symbols |
+| `CLAUDE_SPACE_TOKENS_PER_CHAR` / `CLAUDE_NEWLINE_TOKENS_PER_CHAR` | `0.1409` / `2.2288` | Claude text: whitespace |
+| `CLAUDE_OTHER_CHARS_PER_TOKEN` | – | If set, Claude uses the old formula: non-CJK chars per token |
 | `GEMINI_CJK_TOKENS_PER_CHAR` | `1.0` | Gemini text coefficient |
 | `GEMINI_OTHER_CHARS_PER_TOKEN` | `4.0` | Gemini text coefficient |
 | `OPENAI_TOKENS_PER_MESSAGE` / `OPENAI_REPLY_PRIMING` | `3` / `3` | OpenAI framing |
-| `CLAUDE_TOKENS_PER_MESSAGE` / `GEMINI_TOKENS_PER_MESSAGE` | `3` / `0` | Framing estimate |
+| `CLAUDE_TOKENS_PER_REQUEST` | `6` | Claude framing, once per request |
+| `CLAUDE_TOKENS_PER_MESSAGE` / `GEMINI_TOKENS_PER_MESSAGE` | `2` / `0` | Framing, per message |
 | `CLAUDE_TOOL_SYSTEM_PROMPT_AUTO` / `_ANY` | `346` / `313` | Hidden tool prompt |
 | `GEMINI_VIDEO_TOKENS_PER_SECOND` | `263` | Video rate |
 | `GEMINI_AUDIO_TOKENS_PER_SECOND` | `32` | Audio-only parts |
@@ -242,7 +278,8 @@ All variables are optional.
 ## Known limitations
 
 - **OpenAI text matches tiktoken exactly**, using the cookbook formula. Small differences from the API's billed `prompt_tokens` are possible, because OpenAI can change its framing tokens. Tool definitions are counted as JSON, but OpenAI renders them into a TypeScript-like format internally, so the tools count can be off by about 10–20%.
-- **Claude and Gemini text** are approximations without the official API. They are usually within about ±20–30%. Code, numbers, rare scripts and emoji are the least accurate. Set the API keys to get exact numbers.
+- **Claude text** is an approximation without the official API. On the 53-sample calibration set (`claude-opus-5-5`), the mean absolute error is about 6% overall: 4–6% for Chinese, English, JSON and code, and about 12% for mixed Chinese/English. Before calibration it was about 36%, and 50%+ for JSON and code. Rare scripts and emoji are not in the set and are less accurate. Other Claude models use the same tokenizer family, but they were not measured. Set `ANTHROPIC_API_KEY` to get exact numbers.
+- **Gemini text** is not calibrated. It uses the old formula and is usually within about ±20–30%. Set `GEMINI_API_KEY` to get exact numbers.
 - **Images** follow each provider's published formula. Image URLs that need authentication, or formats other than PNG, JPEG, GIF, WebP and BMP, fall back to a default size.
 - **Video, audio and PDF**: Gemini video uses the published average rate of about 263 tokens per second. PDFs and audio without a known duration are not counted locally and produce a warning.
 - Output tokens cannot be known in advance, so only the requested maximum is returned.

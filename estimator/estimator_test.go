@@ -213,8 +213,10 @@ func TestOpenAIImageFormula(t *testing.T) {
 func TestClaudeText(t *testing.T) {
 	res := mustEstimate(t, `{"model":"claude-sonnet-4-5","max_tokens":1024,"system":"You are concise.",
 		"messages":[{"role":"user","content":"你好，世界"}]}`, Options{})
-	// "You are concise." = 16 chars / 4 = 4 ; "你好，世界" = 5 CJK chars
-	if res.Provider != "claude" || res.Breakdown.Text != 9 || res.Breakdown.Overhead != 3 || res.InputTokens != 12 {
+	// "You are concise." = 3 words, 13 letters, 2 spaces, 1 symbol -> ceil(5.37) = 6
+	// "你好，世界" = 5 CJK chars (，is full-width) * 1.1303 -> ceil(5.65) = 6
+	// overhead = 6 per request + 2 per message
+	if res.Provider != "claude" || res.Breakdown.Text != 12 || res.Breakdown.Overhead != 8 || res.InputTokens != 20 {
 		t.Fatalf("unexpected %+v", res)
 	}
 	if res.MaxOutputTokens == nil || *res.MaxOutputTokens != 1024 {
@@ -227,7 +229,7 @@ func TestClaudeTextAndImage(t *testing.T) {
 		{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + pngB64(1000, 1000) + `"}},
 		{"type":"text","text":"Describe this image"}]}]}`
 	res := mustEstimate(t, body, Options{})
-	if res.Breakdown.Image != 1334 || res.Breakdown.Text != 5 { // ceil(1e6/750) ; 19 chars/4
+	if res.Breakdown.Image != 1334 || res.Breakdown.Text != 6 { // ceil(1e6/750) ; 3 words, 16 letters, 2 spaces
 		t.Fatalf("unexpected %+v", res.Breakdown)
 	}
 }
@@ -237,7 +239,8 @@ func TestClaudeToolsAndCoefficients(t *testing.T) {
 	s := testSettings()
 	res := mustEstimate(t, `{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"abcd"}],
 		"tools":[{"name":"t","description":"d","input_schema":{"type":"object"}}]}`, Options{Settings: &s})
-	if res.Breakdown.Text != 2 || res.Breakdown.Tools == 0 || res.Breakdown.Overhead != 3+346 {
+	// CLAUDE_OTHER_CHARS_PER_TOKEN switches back to the two-coefficient formula: 4 chars / 2.
+	if res.Breakdown.Text != 2 || res.Breakdown.Tools == 0 || res.Breakdown.Overhead != 6+2+346 {
 		t.Fatalf("unexpected %+v", res.Breakdown)
 	}
 }

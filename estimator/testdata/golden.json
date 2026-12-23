@@ -518,14 +518,14 @@
   "claude_tools": {
    "provider": "claude",
    "model": "claude-sonnet-4-5",
-   "input_tokens": 357,
+   "input_tokens": 387,
    "breakdown": {
-    "text": 9,
+    "text": 11,
     "image": 0,
     "video": 0,
     "audio": 0,
-    "tools": 32,
-    "overhead": 316
+    "tools": 55,
+    "overhead": 321
    },
    "max_output_tokens": null,
    "method": "local_estimate"
@@ -593,14 +593,14 @@
   "claude_images": {
    "provider": "claude",
    "model": "claude-opus-4",
-   "input_tokens": 2158,
+   "input_tokens": 2163,
    "breakdown": {
     "text": 2,
     "image": 2153,
     "video": 0,
     "audio": 0,
     "tools": 0,
-    "overhead": 3
+    "overhead": 8
    },
    "max_output_tokens": null,
    "method": "local_estimate"
