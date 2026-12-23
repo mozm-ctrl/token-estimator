@@ -195,6 +195,12 @@ Without the two variables the page still estimates, but cannot send. `/chat/send
   网关实际: 15   差: +1 (+6.7%)
 ```
 
+## OpenAI Responses API (Codex)
+
+Bodies for `POST /v1/responses` (`instructions` plus `input` as a string or a list of items), as sent by Codex and the newer OpenAI SDKs, are recognised as OpenAI. Each input item is counted like the equivalent Chat Completions message: messages, `function_call` / `function_call_output`, and reasoning summaries; encrypted reasoning is not counted and produces a warning. gpt-5.x and later use 2 reply-priming tokens instead of 3. Measured through the OpenToken gateway, gpt-4o matches exactly (text and images). gpt-5.5 / gpt-5.6-sol match exactly on single-turn text, are about 1% off on a Codex-style request (long instructions, tools, tool calls), about 7% low on short multi-turn chats, and about 10% high on images.
+
+The proxy also handles `…/responses`, streaming included. To compare Codex, set `base_url = "http://localhost:8001"` for its provider in `~/.codex/config.toml` while the proxy runs.
+
 ## Comparing live traffic (proxy mode)
 
 To see how the estimate compares with real billing on your own traffic, start the service with `-proxy <gateway URL>`. A second listener (default `:8001`) then forwards every request to that gateway unchanged, streaming included. Point your client's base URL at it instead of the gateway.

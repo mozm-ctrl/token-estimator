@@ -100,3 +100,30 @@ func TestProxyComparesUsage(t *testing.T) {
 		t.Errorf("error record: %+v", recs[4])
 	}
 }
+
+func TestProxyResponsesStream(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"usage\":null}}\n\n"))
+		w.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1864,\"output_tokens\":21}}}\n\n"))
+	}))
+	defer gw.Close()
+	var out, jsonl bytes.Buffer
+	p, _ := NewProxy(gw.URL, &out, &jsonl)
+	ts := httptest.NewServer(p)
+	defer ts.Close()
+	resp, err := http.Post(ts.URL+"/responses", "application/json",
+		strings.NewReader(`{"model":"gpt-5.6-sol","stream":true,"input":"hi"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var r ProxyRecord
+	if err := json.Unmarshal(bytes.TrimSpace(jsonl.Bytes()), &r); err != nil {
+		t.Fatalf("%v: %s", err, jsonl.String())
+	}
+	if r.Actual != 1864 || r.Output != 21 || r.Estimated <= 0 || r.Provider != "openai" {
+		t.Fatalf("record %+v", r)
+	}
+}

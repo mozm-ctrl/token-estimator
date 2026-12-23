@@ -87,7 +87,8 @@ func NewProxy(upstream string, out, jsonl io.Writer) (*Proxy, error) {
 type recKey struct{}
 
 func isModelCall(path string) bool {
-	return strings.HasSuffix(path, "/v1/messages") || strings.HasSuffix(path, "/chat/completions")
+	return strings.HasSuffix(path, "/v1/messages") || strings.HasSuffix(path, "/chat/completions") ||
+		strings.HasSuffix(path, "/responses")
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -257,6 +258,10 @@ func (u *usageReader) applyEvent(b []byte) {
 		Message *struct {
 			Usage *usageFields `json:"usage"`
 		} `json:"message"`
+		// Responses API stream: response.completed carries response.usage.
+		Response *struct {
+			Usage *usageFields `json:"usage"`
+		} `json:"response"`
 	}
 	if json.Unmarshal(b, &ev) != nil {
 		return
@@ -264,6 +269,9 @@ func (u *usageReader) applyEvent(b []byte) {
 	us := ev.Usage
 	if us == nil && ev.Message != nil {
 		us = ev.Message.Usage
+	}
+	if us == nil && ev.Response != nil {
+		us = ev.Response.Usage
 	}
 	if us == nil {
 		return

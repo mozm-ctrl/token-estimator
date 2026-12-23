@@ -121,6 +121,9 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 	e := &openAIEstimator{c: c, model: model, bd: bd}
 
 	messages, _ := asList(pyOr(body.Get("messages"), []any{}))
+	if isResponsesBody(body) {
+		messages = responsesToMessages(body, c)
+	}
 	for _, m := range messages {
 		msg, ok := asObject(m)
 		if !ok {
@@ -158,7 +161,7 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 		}
 	}
 	if len(messages) > 0 {
-		bd.Overhead += s.OpenAIReplyPriming
+		bd.Overhead += openAIReplyPriming(model, s)
 	}
 
 	for _, key := range []string{"tools", "functions"} {
@@ -171,4 +174,14 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 	}
 
 	return localEstimate{model: modelVal, breakdown: *bd, maxOutput: openAIMaxOutputTokens(body)}
+}
+
+// openAIReplyPriming is 3 tokens for gpt-4o / gpt-4.1 and older, but 2 for
+// gpt-5.x and later (measured: input "a" = 8 on gpt-4o, 7 on gpt-5.6-sol, via
+// both Chat Completions and Responses). OPENAI_REPLY_PRIMING overrides both.
+func openAIReplyPriming(model string, s Settings) int {
+	if envStr("OPENAI_REPLY_PRIMING") == "" && hasAnyPrefix(toLower(model), "gpt-5", "gpt-6") {
+		return 2
+	}
+	return s.OpenAIReplyPriming
 }
