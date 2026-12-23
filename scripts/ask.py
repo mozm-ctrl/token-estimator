@@ -1,5 +1,5 @@
-import base64, json, os, sys, urllib.request, urllib.error
 #!/usr/bin/env python3
+import base64, json, os, sys, urllib.request, urllib.error
 # 用法: ./scripts/ask.py [模型名]
 # 然后输入文字回车；或把图片/视频文件拖进来回车。Ctrl+C 退出。
 model = sys.argv[1] if len(sys.argv) > 1 else "claude-opus-5-5"
