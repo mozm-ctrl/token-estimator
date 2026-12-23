@@ -173,6 +173,17 @@ To check many cases at once, `scripts/compare-batch.py` sends built-in Chinese, 
 ./scripts/compare-batch.py --video clip.mp4
 ```
 
+## Interactive check
+
+`scripts/ask.py [model]` is a small prompt: type text, or drag an image or video file into the terminal, and it prints the local estimate. With `GATEWAY_URL` / `GATEWAY_KEY` set, it also sends the same request to the gateway (`max_tokens` 1) and prints the real count next to it.
+
+```bash
+./scripts/ask.py claude-opus-5-5
+> 今天是星期几？
+  预估: 16   明细: 文本 8 / 图片 0 / 视频 0 / 开销 8
+  网关实际: 15   差: +1 (+6.7%)
+```
+
 ## Comparing live traffic (proxy mode)
 
 To see how the estimate compares with real billing on your own traffic, start the service with `-proxy <gateway URL>`. A second listener (default `:8001`) then forwards every request to that gateway unchanged, streaming included. Point your client's base URL at it instead of the gateway.
