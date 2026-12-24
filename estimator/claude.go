@@ -116,12 +116,22 @@ func estimateClaude(body *Object, c *Context) localEstimate {
 		if tc, ok := asObject(body.Get("tool_choice")); ok {
 			choice = str(firstPresent(tc, "type", "auto"))
 		}
-		if choice == "any" || choice == "tool" {
+		switch {
+		case e.patch && envStr("CLAUDE_TOOL_SYSTEM_PROMPT_AUTO") == "" && envStr("CLAUDE_TOOL_SYSTEM_PROMPT_ANY") == "":
+			// Claude 5: one hidden tool prompt regardless of tool_choice.
+			bd.Overhead += claude5ToolSystemPrompt
+		case choice == "any" || choice == "tool":
 			bd.Overhead += s.ClaudeToolSystemPromptAny
-		} else {
+		default:
 			bd.Overhead += s.ClaudeToolSystemPromptAuto
 		}
 	}
 
 	return localEstimate{model: body.Get("model"), breakdown: *bd, maxOutput: claudeMaxOutputTokens(body)}
 }
+
+// claude5ToolSystemPrompt: hidden tool-use prompt on Claude 5 models, the same
+// for tool_choice auto/any/tool/none. Measured on claude-opus-5-5 via the
+// gateway: 1 tool = 361, 2 tools = 470, no tools = 9; the tool JSON accounts
+// for 64 and 179 tokens, leaving ~290.
+const claude5ToolSystemPrompt = 290

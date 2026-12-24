@@ -87,3 +87,19 @@ func TestResponsesReasoningAndSearchCall(t *testing.T) {
 		t.Errorf("web_search_call hidden prompt %d", got)
 	}
 }
+
+// Tool prompts measured via the gateway on 2026-12-24.
+func TestToolPrompts(t *testing.T) {
+	tool := `[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]`
+	for _, choice := range []string{``, `,"tool_choice":{"type":"any"}`} {
+		got := mustEstimate(t, `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"a"}],"tools":`+tool+choice+`}`, Options{}).InputTokens
+		if d := got - 361; d < -5 || d > 5 {
+			t.Errorf("claude 1 tool%s: got %d, real 361", choice, got)
+		}
+	}
+	fn := `[{"type":"function","function":{"name":"get_weather","description":"Get weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]`
+	got := mustEstimate(t, `{"model":"gpt-5.6-sol","messages":[{"role":"user","content":"a"}],"tools":`+fn+`}`, Options{}).InputTokens
+	if d := got - 122; d < -3 || d > 3 {
+		t.Errorf("gpt-5.6-sol 1 tool: got %d, real 122", got)
+	}
+}

@@ -167,6 +167,12 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 		bd.Overhead += openAIReplyPriming(model, s)
 	}
 
+	if tools, ok := asList(body.Get("tools")); ok && len(tools) > 0 && !isResponsesBody(body) &&
+		hasAnyPrefix(toLower(model), "gpt-5", "gpt-6") {
+		// gpt-5+ Chat Completions add a fixed tool preamble on top of the
+		// definitions (1 tool: 122 vs 41 on gpt-4o, 2 tools: 163 vs 82).
+		bd.Tools += gpt5ChatToolPreamble
+	}
 	if tools, ok := asList(body.Get("tools")); ok && e.hasSpecialTools(tools) {
 		bd.Tools += e.toolsTokens(tools)
 	} else if defs := body.Get("tools"); truthy(defs) {
@@ -249,3 +255,5 @@ func (e *openAIEstimator) toolsTokens(tools []any) int {
 	}
 	return n
 }
+
+const gpt5ChatToolPreamble = 76
