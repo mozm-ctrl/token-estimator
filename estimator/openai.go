@@ -114,6 +114,9 @@ func firstPresent(o *Object, key string, def any) any {
 }
 
 func estimateOpenAI(body *Object, c *Context) localEstimate {
+	if isGPTImageBody(body) {
+		return estimateGPTImage(body, c)
+	}
 	modelVal := body.Get("model")
 	model, _ := asString(modelVal)
 	s := c.Settings
