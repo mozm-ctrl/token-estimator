@@ -208,6 +208,15 @@ On a 44,655-token Codex request (8 images, 29 reasoning items, web search and MC
 
 The proxy also handles `…/responses`, streaming included. To compare Codex, set `base_url = "http://localhost:8001"` for its provider in `~/.codex/config.toml` while the proxy runs.
 
+## OpenAI image models (gpt-image-*)
+
+Images API bodies (`/v1/images/generations` and `/v1/images/edits`: `model`, `prompt`, `size`, `quality`, `n`, plus `image` for edits as base64 / data URL, or a list) are recognised when the model starts with `gpt-image`, `chatgpt-image` or `dall-e`. Measured through the OpenToken gateway on gpt-image-2, gpt-image-2.5-sunburst and gpt-image-2.6-flare, which bill identically:
+
+- **Input** (`input_tokens`): the prompt's text tokens, plus `ceil(1.62 × 32px patches)` per input image (1024×1024 → 1659, 512×512 → 415, 1536×1024 → 2489).
+- **Output**, returned as `max_output_tokens`: `n` × the per-megapixel rate of `size`. Low is 272, medium 1056, high 4160, so 1024×1536 high = 6240. `quality: "auto"` bills like medium. `size: "auto"` costs 414 at low, and 1607 when both are auto or omitted.
+
+All 15 measured cases match exactly. With `-proxy`, `…/images/generations` is compared live too. Usage is read from the end of the response, so multi-megabyte base64 images are not buffered.
+
 ## Comparing live traffic (proxy mode)
 
 To see how the estimate compares with real billing on your own traffic, start the service with `-proxy <gateway URL>`. A second listener (default `:8001`) then forwards every request to that gateway unchanged, streaming included. Point your client's base URL at it instead of the gateway.

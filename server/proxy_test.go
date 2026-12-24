@@ -127,3 +127,32 @@ func TestProxyResponsesStream(t *testing.T) {
 		t.Fatalf("record %+v", r)
 	}
 }
+
+func TestProxyLargeImageResponse(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data":[{"b64_json":"` + strings.Repeat("A", 3<<20) + `"}],"usage":{"input_tokens":12,"input_tokens_details":{"text_tokens":12},"output_tokens":408}}`))
+	}))
+	defer gw.Close()
+	var out, jsonl bytes.Buffer
+	p, _ := NewProxy(gw.URL, &out, &jsonl)
+	ts := httptest.NewServer(p)
+	defer ts.Close()
+	resp, err := http.Post(ts.URL+"/v1/images/generations", "application/json",
+		strings.NewReader(`{"model":"gpt-image-2","prompt":"一只在沙发上睡觉的橘猫","size":"1024x1536","quality":"low"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if n < 3<<20 {
+		t.Fatalf("body truncated: %d", n)
+	}
+	var r ProxyRecord
+	if err := json.Unmarshal(bytes.TrimSpace(jsonl.Bytes()), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Actual != 12 || r.Output != 408 || r.Estimated != 12 {
+		t.Fatalf("record %+v", r)
+	}
+}

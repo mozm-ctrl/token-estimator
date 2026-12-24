@@ -91,7 +91,7 @@ type recKey struct{}
 
 func isModelCall(path string) bool {
 	return strings.HasSuffix(path, "/v1/messages") || strings.HasSuffix(path, "/chat/completions") ||
-		strings.HasSuffix(path, "/responses")
+		strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/images/generations")
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -171,12 +171,17 @@ type usageReader struct {
 	rec      *ProxyRecord
 	sse      bool
 	buf      bytes.Buffer // whole body (JSON) or the current partial line (SSE)
+	tail     []byte       // last bytes of a JSON body that outgrew buf (usage is near the end)
+	overflow bool
 	once     sync.Once
 	done     func(*ProxyRecord)
 	finished bool
 }
 
-const maxUsageBody = 1 << 20 // responses are small; never hold more than 1 MB
+const (
+	maxUsageBody = 1 << 20 // responses are small; never hold more than 1 MB
+	usageTail    = 8 << 10 // for larger bodies, how much of the end to keep
+)
 
 func (u *usageReader) Read(b []byte) (int, error) {
 	n, err := u.ReadCloser.Read(b)
@@ -184,8 +189,20 @@ func (u *usageReader) Read(b []byte) (int, error) {
 		if u.sse {
 			u.buf.Write(b[:n])
 			u.scanLines(false)
-		} else if u.buf.Len() < maxUsageBody {
+		} else if !u.overflow && u.buf.Len()+n <= maxUsageBody {
 			u.buf.Write(b[:n])
+		} else {
+			// Large JSON (e.g. base64 images): keep only the tail, where
+			// "usage" sits after the payload.
+			if !u.overflow {
+				u.overflow = true
+				u.tail = append(u.tail, u.buf.Bytes()...)
+				u.buf.Reset()
+			}
+			u.tail = append(u.tail, b[:n]...)
+			if len(u.tail) > usageTail {
+				u.tail = append([]byte(nil), u.tail[len(u.tail)-usageTail:]...)
+			}
 		}
 	}
 	if err == io.EOF {
@@ -203,6 +220,8 @@ func (u *usageReader) finish() {
 	u.once.Do(func() {
 		if u.sse {
 			u.scanLines(true)
+		} else if u.overflow {
+			u.applyEvent(usageFromTail(u.tail))
 		} else {
 			u.applyEvent(u.buf.Bytes())
 		}
@@ -337,6 +356,41 @@ func RunProxy(ctx context.Context, addr string, p *Proxy) error {
 	log.Printf("compare proxy listening on %s -> %s", addr, p.upstream)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
+	}
+	return nil
+}
+
+// usageFromTail extracts {"usage": {...}} from the end of a JSON document
+// whose beginning was dropped: it finds the last "usage" key and its
+// balanced object.
+func usageFromTail(tail []byte) []byte {
+	i := bytes.LastIndex(tail, []byte(`"usage"`))
+	if i < 0 {
+		return nil
+	}
+	j := bytes.IndexByte(tail[i:], '{')
+	if j < 0 {
+		return nil
+	}
+	start, depth, inStr, esc := i+j, 0, false, false
+	for k := start; k < len(tail); k++ {
+		c := tail[k]
+		switch {
+		case esc:
+			esc = false
+		case c == '\\' && inStr:
+			esc = true
+		case c == '"':
+			inStr = !inStr
+		case inStr:
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 {
+				return append(append([]byte(`{"usage":`), tail[start:k+1]...), '}')
+			}
+		}
 	}
 	return nil
 }

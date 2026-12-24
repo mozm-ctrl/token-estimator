@@ -53,6 +53,9 @@ func HasKnownFormat(body *Object) bool {
 	if isResponsesBody(body) { // OpenAI Responses API
 		return true
 	}
+	if isGPTImageBody(body) { // OpenAI Images API (gpt-image-*)
+		return true
+	}
 	switch body.Get("contents").(type) {
 	case []any, *Object:
 		return true
