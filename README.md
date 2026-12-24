@@ -167,6 +167,103 @@ For Claude-format requests, `scripts/compare-claude.sh` does the same against an
 
 The Claude estimate is local (`official=false`), so the difference shows how far the character-based approximation is from the real count.
 
+To check many cases at once, `scripts/compare-batch.py` sends built-in Chinese, English, JSON, code and image cases (plus an optional `--video clip.mp4`) to the estimator and to the gateway for each model in `--models` (default `claude-opus-5-5,gemini-3.6-flash,gpt-4o`). It prints the time of each gateway call next to the estimate and the real count, so every row can be matched to the gateway's request log: same time, 1 output token.
+
+```bash
+./scripts/compare-batch.py --video clip.mp4
+```
+
+## Chat page: see the estimate before sending
+
+Open `http://localhost:8000/chat` in a browser. It is a small chat box. While you type, or after you attach an image or video, it shows how many input tokens the request would use if sent now, including the earlier turns of the conversation. Nothing reaches a model until you press **Send**. Sending forwards exactly the estimated request to `GATEWAY_URL` with `GATEWAY_KEY` (Claude models to `/v1/messages`, others to `/v1/chat/completions`), and shows the reply with the gateway's real input count next to the estimate.
+
+```bash
+export GATEWAY_URL=https://gw.opentoken.io GATEWAY_KEY=sk-...
+./token-estimator      # then open http://localhost:8000/chat
+```
+
+Without the two variables the page still estimates, but cannot send. `/chat/send` only accepts requests from the same machine, because it spends the key held by the service.
+
+## Interactive check
+
+`scripts/ask.py [model]` is a small prompt: type text, or drag an image or video file into the terminal, and it prints the local estimate. With `GATEWAY_URL` / `GATEWAY_KEY` set, it also sends the same request to the gateway (`max_tokens` 1) and prints the real count next to it.
+
+```bash
+./scripts/ask.py claude-opus-5-5
+> 今天是星期几？
+  预估: 16   明细: 文本 8 / 图片 0 / 视频 0 / 开销 8
+  网关实际: 15   差: +1 (+6.7%)
+```
+
+## OpenAI Responses API (Codex)
+
+Bodies for `POST /v1/responses` (`instructions` plus `input` as a string or a list of items), as sent by Codex and the newer OpenAI SDKs, are recognised as OpenAI. Each input item is counted like the equivalent Chat Completions message: messages, `function_call` / `function_call_output`, and reasoning summaries; encrypted reasoning is not counted and produces a warning. gpt-5.x and later use 2 reply-priming tokens instead of 3. Measured through the OpenToken gateway, gpt-4o matches exactly (text and images). gpt-5.5 / gpt-5.6-sol match exactly on single-turn text, are about 1% off on a Codex-style request (long instructions, tools, tool calls), about 7% low on short multi-turn chats, and about 10% high on images.
+
+Calibrated on real Codex desktop requests (gpt-5.6-sol), three things matter beyond plain text:
+- **Images on gpt-5.5+ / gpt-6:** 1.2 tokens per 32×32 patch. `detail: "original"` and `"auto"` keep full resolution; `"high"` first fits the long edge into 2048 px.
+- **Encrypted reasoning items** (`include: ["reasoning.encrypted_content"]`) are billed: about 1 token per 35 characters of `encrypted_content`.
+- **Hosted tools** are billed by a hidden prompt, not their JSON: `web_search` 4436 tokens on gpt-5.x (310 on gpt-4o), `image_generation` 342. A `web_search_call` item in the input adds the same prompt.
+
+On a 44,655-token Codex request (8 images, 29 reasoning items, web search and MCP tools) the estimate is 45,955 (+2.9%). It was −21% before these rules.
+
+The proxy also handles `…/responses`, streaming included. To compare Codex, set `base_url = "http://localhost:8001"` for its provider in `~/.codex/config.toml` while the proxy runs.
+
+## Comparing live traffic (proxy mode)
+
+To see how the estimate compares with real billing on your own traffic, start the service with `-proxy <gateway URL>`. A second listener (default `:8001`) then forwards every request to that gateway unchanged, streaming included. Point your client's base URL at it instead of the gateway.
+
+```bash
+./token-estimator -proxy https://gw.opentoken.io      # estimator on :8000, proxy on :8001
+export ANTHROPIC_BASE_URL=http://localhost:8001       # e.g. Claude Code / Anthropic SDKs
+# OpenAI-compatible clients: base URL http://localhost:8001/v1
+```
+
+For every `POST …/v1/messages` and `…/chat/completions`, the proxy estimates the input locally before forwarding. It then reads the real input usage from the gateway's response, plain JSON or stream, and prints one line per call:
+
+```
+17:03:31 claude-opus-5-5        200  estimated     16  actual     15  +6.7%  out 18
+17:03:34 gemini-3.6-flash       200  estimated      4  actual      5  -20.0%  out 5
+```
+
+For Claude, `actual` is `input_tokens + cache read + cache write`. For chat completions, it is `prompt_tokens`. Streaming chat completions only report usage when the request has `"stream_options":{"include_usage":true}`. Each call is also appended to `proxy-compare.jsonl` (`-proxy-log ""` turns that off). Other paths, such as `/v1/models`, are passed through without logging. API keys are forwarded but never logged. `PROXY_UPSTREAM` can be used instead of `-proxy`, and `-proxy-addr` changes the port.
+
+## Calibrating the estimates
+
+`estimator/testdata/calibration.json` holds 53 text samples in these categories: short and long Chinese, short and long English, mixed Chinese/English, pretty-printed and single-line JSON, code, and multi-turn conversations. For each model, every sample records its real input token count and where that count came from. Models measured: `claude-opus-5-5`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`, `gpt-4o` and `gpt-4.1`.
+
+`go test ./estimator -run Calibration -v` prints the mean absolute percentage error (MAPE) per category, before and after calibration. The tests fail in these cases:
+- Claude or Gemini: the overall MAPE of any calibrated model goes above 15%, a category goes above 20% (Claude) or 35% (Gemini), or the result is no better than the old formula.
+- OpenAI: an estimate differs from the real `gpt-4o` / `gpt-4.1` usage at all.
+
+`scripts/calibrate.py` (Python 3, standard library only) measures the real counts and refits the coefficients. The provider comes from the model name.
+
+```bash
+# Official APIs are preferred when their keys are set:
+export ANTHROPIC_API_KEY=sk-ant-...       # Claude: /v1/messages/count_tokens
+export GEMINI_API_KEY=...                 # Gemini: models/{m}:countTokens
+# Otherwise, use a gateway's billed usage (max_tokens=1, 3 calls per sample, majority kept):
+# Claude uses /v1/messages; Gemini and OpenAI use /v1/chat/completions.
+export GATEWAY_URL=https://your-gateway.example.com GATEWAY_KEY=sk-...
+
+./scripts/calibrate.py measure --refresh --model claude-opus-5-5 --model gemini-3.6-flash --model gpt-4o
+./scripts/calibrate.py fit --model claude-opus-5-5     # prints suggested CLAUDE_* values
+./scripts/calibrate.py fit --model gemini-3.6-flash --model gemini-3.8-flash --model gemini-3.1-flash-lite   # joint GEMINI_* fit
+```
+
+Keys are read only from the environment. They are never written to the sample file.
+
+The current numbers come from the OpenToken gateway, because no official keys were available:
+- Claude: `/v1/messages` usage. The gateway's `count_tokens` was not used, because it under-counts.
+- Gemini: `/v1/chat/completions` usage. The native Gemini endpoints were not available on that plan.
+
+After a model update, rerun the commands and copy the printed values into `estimator/settings.go` (`claudeClassDefaults` / `geminiClassDefaults`).
+
+**Gemini models.** Single characters show that, through the OpenAI-compatible layer, Gemini has no message framing: `a` costs 1 token on 3.6/3.8-flash and 2 on 3.1-flash-lite. So `GEMINI_TOKENS_PER_MESSAGE` stays 0. Per model:
+- `gemini-3.6-flash` and `gemini-3.8-flash` returned identical counts on all 53 samples.
+- `gemini-3.1-flash-lite` differs by at most a couple of tokens.
+
+One shared set of `GEMINI_*` weights therefore covers all three, and per-model weights are not needed. `gemini-3.1-pro-preview` was measured but is left out of the fit, because its gateway counts look inconsistent: 32 of 53 match `gpt-4o` exactly, and the rest match the flash models.
+
 ## Provider detection
 
 A body must contain a `messages` array, a Claude `system`, or Gemini `contents` / `systemInstruction`; otherwise the service returns 400. Then these rules are checked in order. The first match wins.
@@ -199,16 +296,55 @@ A body must contain a `messages` array, a Claude `system`, or Gemini `contents` 
 - `tools`, `functions` and `response_format.json_schema` are counted as compact JSON text.
 
 **Claude**
-- Text is estimated from character counts. The default is 1 token per CJK character plus 1 token per 4 other characters. Both coefficients are configurable.
-- Images cost `ceil(w × h / 750)`. If the long edge is over 1568 px, the image is first scaled down proportionally. The cost is capped at 1600 tokens.
+- Text is estimated per character class, with weights fitted on real `claude-opus-5-5` counts (see [Calibrating the estimates](#calibrating-the-estimates)):
+
+  | Class | Default weight | Variable |
+  |---|---|---|
+  | CJK character (Chinese, Japanese kana, Hangul, full-width forms) | 1.1303 / char | `CLAUDE_CJK_TOKENS_PER_CHAR` |
+  | Word (run of letters, any script) | 0.6221 / word | `CLAUDE_WORD_TOKENS_PER_WORD` |
+  | Letter, on top of the word cost | 0.1959 / char | `CLAUDE_LETTER_TOKENS_PER_CHAR` |
+  | Digit | 0.7731 / char | `CLAUDE_DIGIT_TOKENS_PER_CHAR` |
+  | Punctuation and symbols (`{}[]":,` …) | 0.6742 / char | `CLAUDE_SYMBOL_TOKENS_PER_CHAR` |
+  | Space, tab | 0.1409 / char | `CLAUDE_SPACE_TOKENS_PER_CHAR` |
+  | Newline | 2.2288 / char | `CLAUDE_NEWLINE_TOKENS_PER_CHAR` |
+
+  Each text value is rounded up separately. Every request adds 6 tokens of framing (`CLAUDE_TOKENS_PER_REQUEST`), and every message adds 2 more (`CLAUDE_TOKENS_PER_MESSAGE`), so a single-message request carries 8 tokens of overhead. Setting `CLAUDE_OTHER_CHARS_PER_TOKEN` switches back to the old two-coefficient formula (`cjk × CLAUDE_CJK_TOKENS_PER_CHAR + other chars / CLAUDE_OTHER_CHARS_PER_TOKEN`).
+- Images on Claude 5 models (`claude-opus-5*`, `claude-sonnet-5*`, `claude-haiku-5*`, `claude-fable-*` and any other name that is not Claude 3.x/4.x) cost one token per 28×28 patch plus 3 per image. The image is first scaled so its long edge is at most 2576 px, then shrunk further until the patch grid fits in 4784 patches (about 3.75 MP), so the maximum is 4787 tokens. This matched real gateway usage exactly on 14 sizes from 28×28 to 8000×1000, and is the same on opus-5-5, opus-5-6, sonnet-5-6, haiku-5-5 and fable-5-2.
+- Images on Claude 3.x/4.x cost `ceil(w × h / 750)`. If the long edge is over 1568 px, the image is first scaled down proportionally. The cost is capped at 1600 tokens. `CLAUDE_IMAGE_PROFILE=patch|legacy` forces one rule for every model.
 - Video blocks (`video`, `video_url`) are not counted, because Claude does not accept video input. A warning is returned.
 - Top-level `system` is counted, and so is `tools` (as JSON). When tools are present, the hidden tool system prompt adds 346 tokens, or 313 when `tool_choice` is `any` or `tool`.
 - If `ANTHROPIC_API_KEY` is set, the service calls `POST /v1/messages/count_tokens` instead. If that call fails, it falls back to the local estimate.
 
 **Gemini**
-- Text uses the same approximation as Claude, with its own configurable coefficients.
-- Images: if both sides are 384 px or less, the cost is 258 tokens. Larger images are split into 768×768 tiles at 258 tokens each.
-- Video costs about 263 tokens per second. The duration is read from `videoMetadata.startOffset` / `endOffset` first, then from the `video_duration` query param, then from a top-level `video_duration` field in the body (seconds, as a number or a string like `"60s"`). If neither is available, video is counted as 0 and a warning is returned. A custom `fps` adds 258 tokens for each extra frame per second.
+- Text uses the same character classes as Claude, but with its own `GEMINI_*` weights. They were fitted jointly on `gemini-3.6-flash`, `gemini-3.8-flash` and `gemini-3.1-flash-lite`:
+
+  | Class | Default weight | Variable |
+  |---|---|---|
+  | CJK character | 0.5541 / char | `GEMINI_CJK_TOKENS_PER_CHAR` |
+  | Word / letter | 0.6382 / word + 0.033 / char | `GEMINI_WORD_TOKENS_PER_WORD` / `GEMINI_LETTER_TOKENS_PER_CHAR` |
+  | Digit | 1.2154 / char | `GEMINI_DIGIT_TOKENS_PER_CHAR` |
+  | Punctuation and symbols | 0.4752 / char | `GEMINI_SYMBOL_TOKENS_PER_CHAR` |
+  | Space, tab / newline | 0.2915 / 2.1259 per char | `GEMINI_SPACE_TOKENS_PER_CHAR` / `GEMINI_NEWLINE_TOKENS_PER_CHAR` |
+
+  Gemini is much cheaper per Chinese character than Claude: about 0.55 tokens, against 1.13. There is no per-message overhead. Setting `GEMINI_OTHER_CHARS_PER_TOKEN` switches back to the old formula (1 token per CJK char + 1 per 4 other chars).
+- **Images, video and audio follow one of three billing profiles, chosen from the model name.** The profiles were measured with a real 11.3 s 1280×720 H.264/AAC clip, 2–11 s trims of it, re-encodes at 82 KB–2.6 MB and 224p–720p, a video-only copy, AAC-only audio, and PNGs. Every one of the 50 measurements is within 2.1%, and the average error is 0.3% (`TestGeminiMediaMatchesMeasurements`).
+
+  | Profile | Models | Image | Video | Audio |
+  |---|---|---|---|---|
+  | `bytes` | `gemini-3.6*`, `gemini-3.8*`, `gemini-4*`, `gemini-helium*` | 1120 flat | `ceil(file bytes / 360)`, at least 258 | `ceil(file bytes / 421)` |
+  | `duration` | `gemini-3-*`, `gemini-3.0*`, `gemini-3.1*`, `gemini-3.5*` | 1065 flat | 64.2 / s of video track + 24.3 / s of its audio track | 25.2 / s |
+  | `legacy` | everything else (Gemini 2.x) | 258 per 768×768 tile (≤384×384 = 258) | 263 / s | 32 / s |
+
+  In the `bytes` profile, a video costs the same whatever its length or resolution: only the encoded file size matters. Re-encoding the 11.3 s clip from 2.6 MB to 226 KB cut its cost from 7306 to 630 tokens.
+- **Where the video duration comes from**, first match wins:
+  1. `videoMetadata.startOffset` / `endOffset`.
+  2. The MP4/MOV/M4A header of inline data, read from the box headers only. Nothing is decoded.
+  3. The `video_duration` query parameter.
+  4. A top-level `video_duration` field (seconds, as a number or a string like `"60s"`).
+
+  If none of these is available, video counts as 0 and a warning is returned.
+- In the `bytes` profile, a video given only as a URI (no inline data) or clipped with `videoMetadata` falls back to the per-second rate, with a warning. A custom `fps` adds 258 tokens for each extra frame per second.
+- Gemini models called with an OpenAI-style body (`messages`, as through a gateway's `/v1/chat/completions`) are counted too. Media in `image_url` / `file` / `video_url` data URLs and in `input_audio` parts are routed through the rules above.
 - If `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, the service calls `models/{model}:countTokens` instead. If that call fails, it falls back to the local estimate.
 
 **Image dimensions** come from the file header. The parser supports PNG, JPEG, GIF, WebP and BMP. Base64 data is decoded directly. For URLs, the service streams only enough bytes to read the header, with a timeout and a size cap. If the size cannot be determined, the service uses a fallback and adds a warning: 1024×1024 for OpenAI, 1600 tokens for Claude, one tile for Gemini.
@@ -225,15 +361,28 @@ All variables are optional.
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Proxy / gateway |
 | `DEFAULT_CLAUDE_MODEL` / `DEFAULT_GEMINI_MODEL` | `claude-sonnet-4-5` / `gemini-2.5-flash` | Used when the body has no `model` |
 | `OFFICIAL_API_TIMEOUT` | `10` | Seconds |
-| `CLAUDE_CJK_TOKENS_PER_CHAR` | `1.0` | Claude text coefficient |
-| `CLAUDE_OTHER_CHARS_PER_TOKEN` | `4.0` | Claude text coefficient |
-| `GEMINI_CJK_TOKENS_PER_CHAR` | `1.0` | Gemini text coefficient |
-| `GEMINI_OTHER_CHARS_PER_TOKEN` | `4.0` | Gemini text coefficient |
+| `CLAUDE_CJK_TOKENS_PER_CHAR` | `1.1303` | Claude text: tokens per CJK char |
+| `CLAUDE_WORD_TOKENS_PER_WORD` / `CLAUDE_LETTER_TOKENS_PER_CHAR` | `0.6221` / `0.1959` | Claude text: letters |
+| `CLAUDE_DIGIT_TOKENS_PER_CHAR` | `0.7731` | Claude text: digits |
+| `CLAUDE_SYMBOL_TOKENS_PER_CHAR` | `0.6742` | Claude text: punctuation and symbols |
+| `CLAUDE_SPACE_TOKENS_PER_CHAR` / `CLAUDE_NEWLINE_TOKENS_PER_CHAR` | `0.1409` / `2.2288` | Claude text: whitespace |
+| `CLAUDE_OTHER_CHARS_PER_TOKEN` | – | If set, Claude uses the old formula: non-CJK chars per token |
+| `GEMINI_CJK_TOKENS_PER_CHAR` | `0.5541` | Gemini text: tokens per CJK char |
+| `GEMINI_WORD_TOKENS_PER_WORD` / `GEMINI_LETTER_TOKENS_PER_CHAR` | `0.6382` / `0.033` | Gemini text: letters |
+| `GEMINI_DIGIT_TOKENS_PER_CHAR` / `GEMINI_SYMBOL_TOKENS_PER_CHAR` | `1.2154` / `0.4752` | Gemini text: digits, symbols |
+| `GEMINI_SPACE_TOKENS_PER_CHAR` / `GEMINI_NEWLINE_TOKENS_PER_CHAR` | `0.2915` / `2.1259` | Gemini text: whitespace |
+| `GEMINI_OTHER_CHARS_PER_TOKEN` | – | If set, Gemini uses the old formula: non-CJK chars per token |
 | `OPENAI_TOKENS_PER_MESSAGE` / `OPENAI_REPLY_PRIMING` | `3` / `3` | OpenAI framing |
-| `CLAUDE_TOKENS_PER_MESSAGE` / `GEMINI_TOKENS_PER_MESSAGE` | `3` / `0` | Framing estimate |
+| `CLAUDE_TOKENS_PER_REQUEST` | `6` | Claude framing, once per request |
+| `CLAUDE_TOKENS_PER_MESSAGE` / `GEMINI_TOKENS_PER_MESSAGE` | `2` / `0` | Framing, per message |
 | `CLAUDE_TOOL_SYSTEM_PROMPT_AUTO` / `_ANY` | `346` / `313` | Hidden tool prompt |
 | `GEMINI_VIDEO_TOKENS_PER_SECOND` | `263` | Video rate |
 | `GEMINI_AUDIO_TOKENS_PER_SECOND` | `32` | Audio-only parts |
+| `GEMINI_MEDIA_PROFILE` | – | Force `bytes`, `duration` or `legacy` for every model |
+| `GEMINI_BYTES_IMAGE_TOKENS` / `GEMINI_VIDEO_BYTES_PER_TOKEN` / `GEMINI_AUDIO_BYTES_PER_TOKEN` | `1120` / `360` / `421` | `bytes` profile |
+| `GEMINI_DURATION_IMAGE_TOKENS` | `1065` | `duration` profile: per image |
+| `GEMINI_DURATION_VIDEO_TOKENS_PER_SECOND` / `GEMINI_DURATION_VIDEO_AUDIO_TOKENS_PER_SECOND` | `64.2` / `24.3` | `duration` profile: video track / its audio track |
+| `GEMINI_DURATION_AUDIO_TOKENS_PER_SECOND` | `25.2` | `duration` profile: audio-only parts |
 | `IMAGE_FETCH_TIMEOUT` | `5` | Seconds |
 | `IMAGE_FETCH_MAX_BYTES` | `10485760` | Download cap |
 | `MAX_BODY_BYTES` | `20971520` | Request body cap (20 MB), enforced with `http.MaxBytesReader` |
@@ -242,7 +391,9 @@ All variables are optional.
 ## Known limitations
 
 - **OpenAI text matches tiktoken exactly**, using the cookbook formula. Small differences from the API's billed `prompt_tokens` are possible, because OpenAI can change its framing tokens. Tool definitions are counted as JSON, but OpenAI renders them into a TypeScript-like format internally, so the tools count can be off by about 10–20%.
-- **Claude and Gemini text** are approximations without the official API. They are usually within about ±20–30%. Code, numbers, rare scripts and emoji are the least accurate. Set the API keys to get exact numbers.
+- **Claude text** is an approximation without the official API. On the 53-sample calibration set (`claude-opus-5-5`), the mean absolute error is about 6% overall: 4–6% for Chinese, English, JSON and code, and about 12% for mixed Chinese/English. Before calibration it was about 36%, and 50%+ for JSON and code. Rare scripts and emoji are not in the set and are less accurate. Other Claude models use the same tokenizer family, but they were not measured. Set `ANTHROPIC_API_KEY` to get exact numbers.
+- **Gemini text** (calibration set, `gemini-3.6-flash` / `3.8-flash` / `3.1-flash-lite`): the overall MAPE is about 8–10%, against about 40% before calibration. English, JSON and code come out at 0–5%. Short Chinese strings, which are only 1–13 tokens, have the largest relative error, about 27–32%, but that is usually only 1–3 tokens. Multi-turn requests are about 23% on 3.6/3.8-flash, because the chat-completions layer adds a few tokens per turn. Pro models were not calibrated. Set `GEMINI_API_KEY` to get exact numbers.
+- **OpenAI** is exact: it matched real `gpt-4o` and `gpt-4.1` gateway usage on all 53 samples.
 - **Images** follow each provider's published formula. Image URLs that need authentication, or formats other than PNG, JPEG, GIF, WebP and BMP, fall back to a default size.
-- **Video, audio and PDF**: Gemini video uses the published average rate of about 263 tokens per second. PDFs and audio without a known duration are not counted locally and produce a warning.
+- **Gemini video, audio and images** match the measured gateway billing within about 2%. These rules were measured through one gateway, OpenToken `/v1/chat/completions`, on 2026-12-23. The `bytes` rule in particular looks like that gateway's own pricing, so another gateway or Google's API may bill differently. Rerun the measurements, or set `GEMINI_API_KEY`, if your billing source differs. Only H.264/AAC MP4 was tested; other codecs and containers (WebM, MKV) cannot be read for duration. PDFs, and audio without a known duration, are not counted locally and produce a warning.
 - Output tokens cannot be known in advance, so only the requested maximum is returned.

@@ -11,7 +11,9 @@ import (
 )
 
 // golden.json holds request bodies and the responses produced by the original
-// Python implementation. The Go port must return identical results.
+// Python implementation. The Go port must return identical results. The
+// Claude and Gemini cases were updated when their text estimates were
+// recalibrated (SIRI-37); every OpenAI case is unchanged.
 func TestGoldenMatchesReference(t *testing.T) {
 	data, err := os.ReadFile("testdata/golden.json")
 	if err != nil {

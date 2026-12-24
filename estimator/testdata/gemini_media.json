@@ -1,0 +1,208 @@
+{
+ "note": "Real Gemini media billing, measured 2026-12-23 via gw.opentoken.io /v1/chat/completions usage.prompt_tokens. Each request was one media part (data URL in an image_url part) plus a text part \"hi\"; the text costs 1 token on 3.6/3.8-flash, gemini-4-*, gemini-helium and 2 on 3.1-flash-lite, 3-flash-preview, 3.1-pro. Source clip: one 11.3 s 1280x720 H.264/AAC video supplied by the issue requester; the rest are trims/re-encodes of it (avconvert), the AAC track alone, and two generated PNGs. Media files are not stored; tests rebuild minimal MP4 headers with the same sizes and durations.",
+ "samples": [
+  {
+   "file": "79791f99c42c842f15cdd7139e4d1558.mp4",
+   "mime": "video/mp4",
+   "bytes": 2630112,
+   "video_seconds": 11.31,
+   "audio_seconds": 11.238,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 7306,
+    "gemini-3.8-flash": 7306,
+    "gemini-4-neon": 7306,
+    "gemini-helium": 7306,
+    "gemini-3.1-flash-lite": 1003,
+    "gemini-3-flash-preview": 1010,
+    "gemini-3.1-pro-preview": 1003
+   }
+  },
+  {
+   "file": "cut2.mp4",
+   "mime": "video/mp4",
+   "bytes": 371317,
+   "video_seconds": 2.103,
+   "audio_seconds": 1.95,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 1032,
+    "gemini-3.8-flash": 1032,
+    "gemini-4-neon": 1032,
+    "gemini-helium": 1032,
+    "gemini-3.1-flash-lite": 184,
+    "gemini-3-flash-preview": 183,
+    "gemini-3.1-pro-preview": 184
+   }
+  },
+  {
+   "file": "cut4.mp4",
+   "mime": "video/mp4",
+   "bytes": 801164,
+   "video_seconds": 4.103,
+   "audio_seconds": 3.947,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 2226,
+    "gemini-3.1-flash-lite": 365
+   }
+  },
+  {
+   "file": "cut6.mp4",
+   "mime": "video/mp4",
+   "bytes": 1120202,
+   "video_seconds": 6.103,
+   "audio_seconds": 5.944,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 3112
+   }
+  },
+  {
+   "file": "cut8.mp4",
+   "mime": "video/mp4",
+   "bytes": 1650982,
+   "video_seconds": 8.103,
+   "audio_seconds": 7.941,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 4587,
+    "gemini-3.1-flash-lite": 730
+   }
+  },
+  {
+   "file": "hq.mp4",
+   "mime": "video/mp4",
+   "bytes": 2624252,
+   "video_seconds": 11.414,
+   "audio_seconds": 11.238,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 7290,
+    "gemini-3.8-flash": 7290,
+    "gemini-3.1-flash-lite": 1003
+   }
+  },
+  {
+   "file": "low.mp4",
+   "mime": "video/mp4",
+   "bytes": 226443,
+   "video_seconds": 11.333,
+   "audio_seconds": 11.471,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 630,
+    "gemini-3.8-flash": 630,
+    "gemini-3.1-flash-lite": 1003,
+    "gemini-3-flash-preview": 1012
+   }
+  },
+  {
+   "file": "low4.mp4",
+   "mime": "video/mp4",
+   "bytes": 82259,
+   "video_seconds": 4.0,
+   "audio_seconds": 4.133,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 259,
+    "gemini-3.1-flash-lite": 366
+   }
+  },
+  {
+   "file": "low1.mp4",
+   "mime": "video/mp4",
+   "bytes": 22978,
+   "video_seconds": 1.0,
+   "audio_seconds": 1.161,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 259
+   }
+  },
+  {
+   "file": "low2.mp4",
+   "mime": "video/mp4",
+   "bytes": 44912,
+   "video_seconds": 2.0,
+   "audio_seconds": 2.183,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 259
+   }
+  },
+  {
+   "file": "lowc6.mp4",
+   "mime": "video/mp4",
+   "bytes": 120673,
+   "video_seconds": 6.0,
+   "audio_seconds": 6.177,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 336
+   }
+  },
+  {
+   "file": "lowc8.mp4",
+   "mime": "video/mp4",
+   "bytes": 160644,
+   "video_seconds": 8.0,
+   "audio_seconds": 8.173,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 447
+   }
+  },
+  {
+   "file": "noaudio.mp4",
+   "mime": "video/mp4",
+   "bytes": 2549124,
+   "video_seconds": 11.414,
+   "audio_seconds": 0,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 7081,
+    "gemini-3.1-flash-lite": 728
+   }
+  },
+  {
+   "file": "audio.m4a",
+   "mime": "audio/mp4",
+   "bytes": 94740,
+   "video_seconds": 0,
+   "audio_seconds": 11.378,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 226,
+    "gemini-3.8-flash": 226,
+    "gemini-3.1-flash-lite": 286,
+    "gemini-3-flash-preview": 286
+   }
+  },
+  {
+   "file": "audio4.m4a",
+   "mime": "audio/mp4",
+   "bytes": 35348,
+   "video_seconds": 0,
+   "audio_seconds": 4.063,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 85,
+    "gemini-4-neon": 85,
+    "gemini-helium": 85,
+    "gemini-3.1-flash-lite": 103
+   }
+  },
+  {
+   "file": "flat1600.png",
+   "mime": "image/png",
+   "bytes": 8463,
+   "video_seconds": null,
+   "audio_seconds": null,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 1121,
+    "gemini-3.8-flash": 1121,
+    "gemini-4-neon": 1121,
+    "gemini-helium": 1121,
+    "gemini-3.1-flash-lite": 1066,
+    "gemini-3-flash-preview": 1066
+   }
+  },
+  {
+   "file": "noise400.png",
+   "mime": "image/png",
+   "bytes": 360473,
+   "video_seconds": null,
+   "audio_seconds": null,
+   "prompt_tokens": {
+    "gemini-3.6-flash": 1121,
+    "gemini-3.1-flash-lite": 1066
+   }
+  }
+ ]
+}

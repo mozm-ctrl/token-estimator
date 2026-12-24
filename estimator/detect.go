@@ -50,6 +50,9 @@ func HasKnownFormat(body *Object) bool {
 	if _, ok := asList(body.Get("messages")); ok {
 		return true
 	}
+	if isResponsesBody(body) { // OpenAI Responses API
+		return true
+	}
 	switch body.Get("contents").(type) {
 	case []any, *Object:
 		return true

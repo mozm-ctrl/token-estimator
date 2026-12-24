@@ -2,6 +2,7 @@ package estimator
 
 import (
 	"math"
+	"unicode"
 
 	"token-estimator/tokenizer"
 )
@@ -34,10 +35,61 @@ func isCJK(r rune) bool {
 	return false
 }
 
-// ApproxTextTokens estimates tokens from character classes.
+// CharClasses counts the character classes used by the per-class estimate.
+// Classes are exclusive and checked in this order: CJK, newline, other
+// whitespace, letter, digit, everything else (punctuation and symbols).
+// Words counts runs of consecutive (non-CJK) letters.
+type CharClasses struct {
+	CJK, Letters, Words, Digits, Symbols, Spaces, Newlines int
+}
+
+// CountCharClasses classifies every rune of text.
+// scripts/calibrate.py mirrors this; keep the two in sync.
+func CountCharClasses(text string) CharClasses {
+	var c CharClasses
+	inWord := false
+	for _, r := range text {
+		letter := false
+		switch {
+		case isCJK(r):
+			c.CJK++
+		case r == '\n' || r == '\r':
+			c.Newlines++
+		case unicode.IsSpace(r):
+			c.Spaces++
+		case unicode.IsLetter(r):
+			c.Letters++
+			letter = true
+			if !inWord {
+				c.Words++
+			}
+		case unicode.IsDigit(r):
+			c.Digits++
+		default:
+			c.Symbols++
+		}
+		inWord = letter
+	}
+	return c
+}
+
+// ApproxTextTokens estimates tokens from character classes. With
+// c.Classes set it uses the per-class model; otherwise the two-coefficient
+// formula ceil(cjk*CJKTokensPerChar + other/OtherCharsPerToken).
 func ApproxTextTokens(text string, c TextCoefficients) int {
 	if text == "" {
 		return 0
+	}
+	if k := c.Classes; k != nil {
+		n := CountCharClasses(text)
+		t := float64(n.CJK)*c.CJKTokensPerChar +
+			float64(n.Words)*k.WordTokensPerWord +
+			float64(n.Letters)*k.LetterTokensPerChar +
+			float64(n.Digits)*k.DigitTokensPerChar +
+			float64(n.Symbols)*k.SymbolTokensPerChar +
+			float64(n.Spaces)*k.SpaceTokensPerChar +
+			float64(n.Newlines)*k.NewlineTokensPerChar
+		return int(math.Ceil(t))
 	}
 	cjk, total := 0, 0
 	for _, r := range text {

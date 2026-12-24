@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Token 预估聊天</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f6f7f9; color: #1f2328; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; }
+  .top { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .top input { flex: 1; padding: 6px 8px; font-size: 14px; }
+  #log { flex: 1; overflow-y: auto; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 12px; }
+  .msg { margin: 8px 0; padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; line-height: 1.5; }
+  .user { background: #ddf4ff; }
+  .assistant { background: #f6f8fa; }
+  .meta { font-size: 12px; color: #57606a; margin-top: 4px; }
+  .box { margin-top: 8px; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 10px; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 80px; font-size: 14px; border: none; outline: none; resize: vertical; }
+  #est { font-size: 14px; padding: 8px 10px; background: #fff8c5; border-radius: 6px; margin: 8px 0; }
+  #est b { font-size: 18px; }
+  .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  button { padding: 6px 16px; font-size: 14px; cursor: pointer; }
+  #send { background: #1f883d; color: #fff; border: none; border-radius: 6px; }
+  #send:disabled { background: #94d3a2; cursor: default; }
+  .files { font-size: 12px; color: #57606a; }
+  .warn { color: #9a6700; font-size: 12px; }
+  .err { color: #cf222e; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    模型 <input id="model" list="models" value="claude-opus-5-5">
+    <datalist id="models">
+      <option value="claude-opus-5-5"><option value="claude-sonnet-5-6"><option value="claude-haiku-5-5">
+      <option value="gemini-3.6-flash"><option value="gemini-3.1-flash-lite"><option value="gemini-3.8-flash">
+      <option value="gpt-4o"><option value="gpt-4.1"><option value="gpt-5">
+    </datalist>
+    <button id="clear">清空对话</button>
+  </div>
+  <div id="log"></div>
+  <div class="box">
+    <textarea id="text" placeholder="在这里输入。边打字边预估，按“发送”才会真正发给模型。"></textarea>
+    <div class="row">
+      <span><input type="file" id="file" multiple accept="image/*,video/mp4,video/quicktime"> <span class="files" id="files"></span></span>
+    </div>
+    <div id="est">输入内容后显示预估</div>
+    <div class="row">
+      <span class="meta" id="gw"></span>
+      <button id="send" disabled>发送</button>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let history = [];   // {role, text, files:[{name,mime,b64}]}
+let draftFiles = [];
+let lastEstimate = null, timer = null, seq = 0, gatewayOK = false;
+
+const model = () => $('model').value.trim();
+const isClaude = () => model().toLowerCase().startsWith('claude');
+
+function content(m) {
+  if (!m.files || !m.files.length) return m.text;
+  const parts = m.files.map(f => isClaude()
+    ? {type: 'image', source: {type: 'base64', media_type: f.mime, data: f.b64}}
+    : {type: 'image_url', image_url: {url: `data:${f.mime};base64,${f.b64}`}});
+  if (m.text) parts.push({type: 'text', text: m.text});
+  return parts;
+}
+function draft() { return {role: 'user', text: $('text').value, files: draftFiles}; }
+function requestBody() {
+  return {model: model(), max_tokens: 1024,
+          messages: [...history, draft()].map(m => ({role: m.role, content: content(m)}))};
+}
+function hasDraft() { return $('text').value.trim() !== '' || draftFiles.length > 0; }
+
+async function estimate() {
+  const my = ++seq;
+  if (!hasDraft()) { $('est').textContent = '输入内容后显示预估'; $('send').disabled = true; lastEstimate = null; return; }
+  if (isClaude() && draftFiles.some(f => f.mime.startsWith('video/'))) {
+    $('est').innerHTML = '<span class="err">Claude 不支持视频，请换 Gemini 模型或去掉视频。</span>';
+    $('send').disabled = true; return;
+  }
+  $('est').textContent = '预估中…';
+  try {
+    const r = await fetch('/v1/tokens/estimate?official=false', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(requestBody())});
+    const e = await r.json();
+    if (my !== seq) return;
+    if (e.input_tokens === undefined) throw new Error(e.detail || JSON.stringify(e));
+    lastEstimate = e.input_tokens;
+    const b = e.breakdown;
+    let html = `如果现在发送，预估输入 <b>${e.input_tokens}</b> token`
+      + `<span class="meta">　文本 ${b.text} / 图片 ${b.image} / 视频 ${b.video} / 开销 ${b.overhead}`
+      + (history.length ? `　（含前面 ${history.length} 条对话）` : '') + `</span>`;
+    for (const w of e.warnings || []) html += `<div class="warn">提示：${w}</div>`;
+    $('est').innerHTML = html;
+    $('send').disabled = !gatewayOK;
+  } catch (err) {
+    if (my === seq) $('est').innerHTML = `<span class="err">预估失败：${err.message}</span>`;
+  }
+}
+function schedule() { clearTimeout(timer); timer = setTimeout(estimate, 300); }
+
+function addMsg(role, text, meta) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + role;
+  d.textContent = text;
+  if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; d.appendChild(m); }
+  $('log').appendChild(d); $('log').scrollTop = 1e9;
+  return d;
+}
+
+$('text').addEventListener('input', schedule);
+$('model').addEventListener('input', schedule);
+$('file').addEventListener('change', async () => {
+  draftFiles = await Promise.all([...$('file').files].map(f => new Promise(res => {
+    const rd = new FileReader();
+    rd.onload = () => res({name: f.name, mime: f.type || 'image/png', b64: rd.result.split(',')[1]});
+    rd.readAsDataURL(f);
+  })));
+  $('files').textContent = draftFiles.map(f => f.name).join('，');
+  schedule();
+});
+$('clear').onclick = () => { history = []; $('log').innerHTML = ''; schedule(); };
+
+$('send').onclick = async () => {
+  const d = draft(), est = lastEstimate, body = requestBody();
+  $('send').disabled = true;
+  addMsg('user', d.text + (d.files.length ? `\n[附件：${d.files.map(f => f.name).join('，')}]` : ''), `发送前预估输入 ${est}`);
+  const pending = addMsg('assistant', '等待回复…');
+  try {
+    const r = await fetch('/chat/send', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const res = await r.json();
+    if (res.detail) throw new Error(res.detail);
+    if (res.error) throw new Error(res.error);
+    pending.textContent = res.reply || '(空回复)';
+    const diff = res.actual_input > 0 ? ((est - res.actual_input) / res.actual_input * 100).toFixed(1) : '-';
+    const m = document.createElement('div'); m.className = 'meta';
+    m.textContent = `预估输入 ${est} ｜ 网关实际输入 ${res.actual_input} ｜ 差 ${est - res.actual_input >= 0 ? '+' : ''}${est - res.actual_input}（${diff}%）`;
+    pending.appendChild(m);
+    history.push(d, {role: 'assistant', text: res.reply || '', files: []});
+    $('text').value = ''; draftFiles = []; $('file').value = ''; $('files').textContent = '';
+  } catch (err) {
+    pending.innerHTML = `<span class="err">发送失败：${err.message}</span>`;
+  }
+  schedule();
+};
+
+fetch('/chat/config').then(r => r.json()).then(c => {
+  gatewayOK = c.gateway;
+  $('gw').textContent = gatewayOK ? '已连接网关：按“发送”才会真正调用模型并计费'
+    : '未设置 GATEWAY_URL / GATEWAY_KEY：只能预估，不能发送';
+});
+</script>
+</body>
+</html>

@@ -26,7 +26,7 @@ func (e *openAIEstimator) imagePartTokens(part *Object) int {
 	var url, detail string
 	switch iu := part.Get("image_url").(type) {
 	case string:
-		url, detail = iu, "auto"
+		url, detail = iu, str(pyOr(part.Get("detail"), "auto")) // Responses input_image
 	case *Object:
 		url = str(iu.Get("url"))
 		detail = str(pyOr(iu.Get("detail"), "auto"))
@@ -121,6 +121,12 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 	e := &openAIEstimator{c: c, model: model, bd: bd}
 
 	messages, _ := asList(pyOr(body.Get("messages"), []any{}))
+	if isResponsesBody(body) {
+		var extra int
+		messages, extra = responsesToMessages(body, c)
+		bd.Overhead += extra
+		bd.Tools += responsesImplicitToolTokens(body, model)
+	}
 	for _, m := range messages {
 		msg, ok := asObject(m)
 		if !ok {
@@ -158,13 +164,22 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 		}
 	}
 	if len(messages) > 0 {
-		bd.Overhead += s.OpenAIReplyPriming
+		bd.Overhead += openAIReplyPriming(model, s)
 	}
 
-	for _, key := range []string{"tools", "functions"} {
-		if defs := body.Get(key); truthy(defs) {
-			bd.Tools += e.count(toJSONText(defs))
-		}
+	if tools, ok := asList(body.Get("tools")); ok && len(tools) > 0 && !isResponsesBody(body) &&
+		hasAnyPrefix(toLower(model), "gpt-5", "gpt-6") {
+		// gpt-5+ Chat Completions add a fixed tool preamble on top of the
+		// definitions (1 tool: 122 vs 41 on gpt-4o, 2 tools: 163 vs 82).
+		bd.Tools += gpt5ChatToolPreamble
+	}
+	if tools, ok := asList(body.Get("tools")); ok && e.hasSpecialTools(tools) {
+		bd.Tools += e.toolsTokens(tools)
+	} else if defs := body.Get("tools"); truthy(defs) {
+		bd.Tools += e.count(toJSONText(defs))
+	}
+	if defs := body.Get("functions"); truthy(defs) {
+		bd.Tools += e.count(toJSONText(defs))
 	}
 	if rf, ok := asObject(body.Get("response_format")); ok && str(rf.Get("type")) == "json_schema" {
 		bd.Tools += e.count(toJSONText(rf.Get("json_schema")))
@@ -172,3 +187,73 @@ func estimateOpenAI(body *Object, c *Context) localEstimate {
 
 	return localEstimate{model: modelVal, breakdown: *bd, maxOutput: openAIMaxOutputTokens(body)}
 }
+
+// openAIReplyPriming is 3 tokens for gpt-4o / gpt-4.1 and older, but 2 for
+// gpt-5.x and later (measured: input "a" = 8 on gpt-4o, 7 on gpt-5.6-sol, via
+// both Chat Completions and Responses). OPENAI_REPLY_PRIMING overrides both.
+func openAIReplyPriming(model string, s Settings) int {
+	if envStr("OPENAI_REPLY_PRIMING") == "" && hasAnyPrefix(toLower(model), "gpt-5", "gpt-6") {
+		return 2
+	}
+	return s.OpenAIReplyPriming
+}
+
+// Built-in (hosted) tools are not billed by their JSON: the provider injects
+// its own instructions instead. Measured via the OpenToken gateway's
+// /v1/responses usage on 2026-12-23 (usage with the tool minus without).
+func builtinToolTokens(typ, model string) (int, bool) {
+	gpt5 := hasAnyPrefix(toLower(model), "gpt-5", "gpt-6")
+	switch typ {
+	case "web_search", "web_search_preview", "web_search_2025_08_26", "web_search_preview_2025_03_11":
+		if gpt5 {
+			return 4436, true
+		}
+		return 310, true
+	case "image_generation":
+		return 342, true
+	case "local_shell":
+		return 0, true
+	}
+	return 0, false
+}
+
+// customToolExtra: freeform ("custom") tools cost about 27 tokens more than
+// their JSON (45 vs 18 for a minimal one on gpt-5.6-sol).
+const customToolExtra = 27
+
+// hasSpecialTools reports whether any tool is hosted or freeform; plain
+// function tools keep the original whole-array JSON count.
+func (e *openAIEstimator) hasSpecialTools(tools []any) bool {
+	for _, t := range tools {
+		if o, ok := asObject(t); ok {
+			typ := str(o.Get("type"))
+			if _, b := builtinToolTokens(typ, e.model); b || typ == "custom" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *openAIEstimator) toolsTokens(tools []any) int {
+	n := 0
+	for _, t := range tools {
+		o, ok := asObject(t)
+		if !ok {
+			n += e.count(toJSONText(t))
+			continue
+		}
+		typ := str(o.Get("type"))
+		if v, ok := builtinToolTokens(typ, e.model); ok {
+			n += v
+			continue
+		}
+		n += e.count(toJSONText(o))
+		if typ == "custom" {
+			n += customToolExtra
+		}
+	}
+	return n
+}
+
+const gpt5ChatToolPreamble = 76

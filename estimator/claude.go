@@ -8,8 +8,9 @@ func claudeMaxOutputTokens(body *Object) *int64 {
 }
 
 type claudeEstimator struct {
-	c  *Context
-	bd *Breakdown
+	c     *Context
+	bd    *Breakdown
+	patch bool // Claude 5+ high-resolution image billing
 }
 
 func (e *claudeEstimator) text(s string) int { return ApproxTextTokens(s, e.c.Settings.ClaudeText) }
@@ -21,15 +22,18 @@ func (e *claudeEstimator) imageBlockTokens(block *Object) int {
 	case "base64":
 		size = sizePtr(SizeFromBase64(str(firstPresent(source, "data", ""))))
 		if size == nil {
-			e.c.Warn("Could not parse base64 image header; assumed max (1600 tokens).")
+			e.c.Warn("Could not parse base64 image header; assumed the maximum image cost.")
 		}
 	case "url":
 		size = sizePtr(e.c.FetchImageSize(str(firstPresent(source, "url", ""))))
 		if size == nil {
-			e.c.Warn("Image size unknown; assumed max (1600 tokens).")
+			e.c.Warn("Image size unknown; assumed the maximum image cost.")
 		}
 	default:
-		e.c.Warn("Claude image source type '" + pyStr(stype) + "' not resolvable; assumed max (1600 tokens).")
+		e.c.Warn("Claude image source type '" + pyStr(stype) + "' not resolvable; assumed the maximum image cost.")
+	}
+	if e.patch {
+		return ClaudePatchImageTokens(size)
 	}
 	return ClaudeImageTokens(size)
 }
@@ -91,8 +95,9 @@ func (e *claudeEstimator) block(block *Object) {
 func estimateClaude(body *Object, c *Context) localEstimate {
 	s := c.Settings
 	bd := &Breakdown{}
-	e := &claudeEstimator{c: c, bd: bd}
+	e := &claudeEstimator{c: c, bd: bd, patch: claudeUsesPatchImages(str(pyOr(body.Get("model"), "")), s)}
 
+	bd.Overhead += s.ClaudeTokensPerRequest
 	e.content(body.Get("system"))
 
 	messages, _ := asList(pyOr(body.Get("messages"), []any{}))
@@ -111,12 +116,22 @@ func estimateClaude(body *Object, c *Context) localEstimate {
 		if tc, ok := asObject(body.Get("tool_choice")); ok {
 			choice = str(firstPresent(tc, "type", "auto"))
 		}
-		if choice == "any" || choice == "tool" {
+		switch {
+		case e.patch && envStr("CLAUDE_TOOL_SYSTEM_PROMPT_AUTO") == "" && envStr("CLAUDE_TOOL_SYSTEM_PROMPT_ANY") == "":
+			// Claude 5: one hidden tool prompt regardless of tool_choice.
+			bd.Overhead += claude5ToolSystemPrompt
+		case choice == "any" || choice == "tool":
 			bd.Overhead += s.ClaudeToolSystemPromptAny
-		} else {
+		default:
 			bd.Overhead += s.ClaudeToolSystemPromptAuto
 		}
 	}
 
 	return localEstimate{model: body.Get("model"), breakdown: *bd, maxOutput: claudeMaxOutputTokens(body)}
 }
+
+// claude5ToolSystemPrompt: hidden tool-use prompt on Claude 5 models, the same
+// for tool_choice auto/any/tool/none. Measured on claude-opus-5-5 via the
+// gateway: 1 tool = 361, 2 tools = 470, no tools = 9; the tool JSON accounts
+// for 64 and 179 tokens, leaving ~290.
+const claude5ToolSystemPrompt = 290
