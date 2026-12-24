@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -520,4 +521,105 @@ func TestConcurrentEstimates(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// --- unrecognised formats, unsupported video, body video_duration --------- //
+
+func TestUnrecognizedFormatIsError(t *testing.T) {
+	s := testSettings()
+	for _, body := range []string{
+		`{}`,
+		`{"foo":1}`,
+		`{"model":"gpt-4o","prompt":"hi"}`,
+		`{"model":"gpt-4o","messages":"hi"}`,
+		`{"model":"gemini-2.5-flash","contents":"hi"}`,
+	} {
+		_, err := EstimateJSON(context.Background(), []byte(body), Options{Settings: &s})
+		var want ErrUnrecognizedFormat
+		if !errors.As(err, &want) {
+			t.Errorf("%s: want ErrUnrecognizedFormat, got %v", body, err)
+		}
+	}
+	// Still recognised: empty messages, Claude system-only, Gemini systemInstruction-only.
+	for _, body := range []string{
+		`{"model":"gpt-4o","messages":[]}`,
+		`{"model":"claude-sonnet-4-5","system":"be brief"}`,
+		`{"systemInstruction":{"parts":[{"text":"hi"}]}}`,
+		`{"contents":{"parts":[{"text":"hi"}]}}`,
+	} {
+		if _, err := EstimateJSON(context.Background(), []byte(body), Options{Settings: &s}); err != nil {
+			t.Errorf("%s: unexpected error %v", body, err)
+		}
+	}
+}
+
+func TestOpenAIVideoWarns(t *testing.T) {
+	textOnly := mustEstimate(t, `{"model":"gpt-4o","messages":[{"role":"user","content":[
+		{"type":"text","text":"What happens in this clip?"}]}]}`, Options{})
+	for _, video := range []string{
+		`{"type":"video_url","video_url":{"url":"https://example.com/v.mp4"}}`,
+		`{"type":"input_video","video_url":"https://example.com/v.mp4"}`,
+	} {
+		res := mustEstimate(t, `{"model":"gpt-4o","messages":[{"role":"user","content":[
+			{"type":"text","text":"What happens in this clip?"},`+video+`]}]}`, Options{})
+		if res.InputTokens != textOnly.InputTokens || res.Breakdown.Video != 0 {
+			t.Errorf("%s: video changed the count: %+v vs %+v", video, res.Breakdown, textOnly.Breakdown)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "OpenAI does not support video") {
+			t.Errorf("%s: warnings %q", video, res.Warnings)
+		}
+	}
+	if len(textOnly.Warnings) != 0 {
+		t.Errorf("text-only request warned: %q", textOnly.Warnings)
+	}
+}
+
+func TestClaudeVideoWarns(t *testing.T) {
+	textOnly := mustEstimate(t, `{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":[
+		{"type":"text","text":"Describe"}]}]}`, Options{})
+	for _, video := range []string{
+		`{"type":"video","source":{"type":"url","url":"https://example.com/v.mp4"}}`,
+		`{"type":"video_url","video_url":{"url":"https://example.com/v.mp4"}}`,
+	} {
+		res := mustEstimate(t, `{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":[
+			{"type":"text","text":"Describe"},`+video+`]}]}`, Options{})
+		if res.Provider != "claude" || res.InputTokens != textOnly.InputTokens {
+			t.Errorf("%s: got %s %+v, want claude %d", video, res.Provider, res.Breakdown, textOnly.InputTokens)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "Claude does not support video") {
+			t.Errorf("%s: warnings %q", video, res.Warnings)
+		}
+	}
+}
+
+func TestGeminiVideoDurationInBody(t *testing.T) {
+	const part = `{"fileData":{"mimeType":"video/mp4","fileUri":"gs://b/v.mp4"}}`
+	for _, dur := range []string{`10`, `10.0`, `"10s"`} {
+		res := mustEstimate(t, `{"video_duration":`+dur+`,"contents":[{"parts":[`+part+`]}]}`, Options{})
+		if res.Breakdown.Video != 2630 || len(res.Warnings) != 0 {
+			t.Errorf("video_duration=%s: %+v %q", dur, res.Breakdown, res.Warnings)
+		}
+	}
+	// videoMetadata on the part wins over the body field.
+	res := mustEstimate(t, `{"video_duration":10,"contents":[{"parts":[
+		{"fileData":{"mimeType":"video/mp4","fileUri":"gs://b/v.mp4"},"videoMetadata":{"endOffset":"20s"}}]}]}`, Options{})
+	if res.Breakdown.Video != 20*263 {
+		t.Errorf("videoMetadata should win: %+v", res.Breakdown)
+	}
+	// The ?video_duration= option wins over the body field.
+	q := 5.0
+	res = mustEstimate(t, `{"video_duration":10,"contents":[{"parts":[`+part+`]}]}`, Options{VideoDuration: &q})
+	if res.Breakdown.Video != 5*263 {
+		t.Errorf("query option should win: %+v", res.Breakdown)
+	}
+	// Invalid values are rejected.
+	s := testSettings()
+	for _, dur := range []string{`-1`, `"abc"`, `true`} {
+		_, err := EstimateJSON(context.Background(),
+			[]byte(`{"video_duration":`+dur+`,"contents":[{"parts":[`+part+`]}]}`), Options{Settings: &s})
+		var invalid *ErrInvalidField
+		if !errors.As(err, &invalid) {
+			t.Errorf("video_duration=%s: want ErrInvalidField, got %v", dur, err)
+		}
+	}
 }

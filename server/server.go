@@ -91,9 +91,13 @@ func handleEstimate(w http.ResponseWriter, r *http.Request, client *http.Client)
 	if err != nil {
 		var unknown *estimator.ErrUnknownProvider
 		var notObj estimator.ErrNotObject
+		var unrecognized estimator.ErrUnrecognizedFormat
+		var invalid *estimator.ErrInvalidField
 		switch {
-		case errors.As(err, &unknown):
+		case errors.As(err, &unknown), errors.As(err, &unrecognized):
 			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.As(err, &invalid):
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
 		case errors.As(err, &notObj):
 			writeError(w, http.StatusUnprocessableEntity, err.Error())
 		default:

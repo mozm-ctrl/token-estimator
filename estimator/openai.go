@@ -73,6 +73,10 @@ func (e *openAIEstimator) content(content any) {
 }
 
 func (e *openAIEstimator) part(part *Object) {
+	if isVideoPart(part) {
+		warnUnsupportedVideo(e.c, "OpenAI")
+		return
+	}
 	switch ptype := str(part.Get("type")); ptype {
 	case "text", "input_text", "output_text", "refusal":
 		e.bd.Text += e.count(str(pyOr(part.Get("text"), part.Get("refusal"), "")))

@@ -1,35 +1,36 @@
 // Package tokenizer counts OpenAI tiktoken tokens (o200k_base, cl100k_base)
-// with a small memory footprint.
+// with a small binary and memory footprint.
 //
-// tiktoken-go keeps an encoder map, a decoder map and a sorted token list per
-// vocabulary (~34 MB of heap for both). Counting only needs "bytes -> rank",
-// so this package reads the vocabulary straight out of the binary's embedded
-// data and adds an open-addressing hash index of uint32 slots (~0.8–1.6 MB per
-// vocabulary). The pre-tokenisation regex and the BPE merge loop are the same
-// as tiktoken's, and tests compare the output with tiktoken-go.
+// It is its own loader: only the two vocabularies the service uses are
+// embedded, gzip-compressed, and each one is decompressed the first time it is
+// needed (sync.Once per vocabulary). Counting only needs "bytes -> rank", so
+// after decompression the package keeps one flat copy of the token bytes plus
+// an open-addressing hash index of uint32 slots. The pre-tokenisation regex
+// and the BPE merge loop are the same as tiktoken's, and tests compare the
+// output with tiktoken-go (a test-only dependency).
 package tokenizer
 
 import (
+	"bytes"
+	"compress/gzip"
 	_ "embed"
 	"encoding/binary"
 	"fmt"
 	"hash/maphash"
+	"io"
 	"math"
 	"sync"
 
 	"github.com/dlclark/regexp2"
 )
 
-// Embedded as strings so the data stays in the binary's read-only section
-// (no heap copy; pages are only touched when used).
+// Gzip-compressed vocabularies (format: see tokenizer/internal/gen).
 var (
-	//go:embed data/o200k_base.bin
-	o200kData string
-	//go:embed data/cl100k_base.bin
-	cl100kData string
+	//go:embed data/o200k_base.bin.gz
+	o200kGz string
+	//go:embed data/cl100k_base.bin.gz
+	cl100kGz string
 )
-
-var embedded = map[string]string{"o200k_base": o200kData, "cl100k_base": cl100kData}
 
 // Pre-tokenisation patterns, identical to tiktoken's.
 var patterns = map[string]string{
@@ -44,35 +45,51 @@ const emptySlot = math.MaxUint32
 // Encoding is a read-only, concurrency-safe tokenizer for one vocabulary.
 type Encoding struct {
 	name    string
-	offsets string // (n+1) little-endian uint32, aliases embedded data
-	tokens  string // concatenated token bytes, aliases embedded data
+	offsets []uint32 // n+1 offsets into tokens
+	tokens  string   // concatenated token bytes
 	n       int
-	slots   []uint32 // hash index: rank+? or emptySlot
+	slots   []uint32 // hash index: rank or emptySlot
 	mask    uint64
 	seed    maphash.Seed
 	re      *regexp2.Regexp
 }
 
-var (
-	mu    sync.Mutex
-	cache = map[string]*Encoding{}
-)
-
-// Get returns the named encoding ("o200k_base" or "cl100k_base"), loading it
-// on first use.
-func Get(name string) (*Encoding, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	if e, ok := cache[name]; ok {
-		return e, nil
-	}
-	e, err := load(name)
-	if err != nil {
-		return nil, err
-	}
-	cache[name] = e
-	return e, nil
+// vocab loads one embedded vocabulary at most once.
+type vocab struct {
+	gz   string
+	once sync.Once
+	enc  *Encoding
+	err  error
 }
+
+var vocabs = map[string]*vocab{
+	"o200k_base":  {gz: o200kGz},
+	"cl100k_base": {gz: cl100kGz},
+}
+
+// Get returns the named encoding ("o200k_base" or "cl100k_base"). The
+// vocabulary is decompressed and indexed on the first call for that name.
+func Get(name string) (*Encoding, error) {
+	v, ok := vocabs[name]
+	if !ok {
+		return nil, fmt.Errorf("tokenizer: unknown encoding %q", name)
+	}
+	v.once.Do(func() { v.enc, v.err = load(name, v.gz) })
+	return v.enc, v.err
+}
+
+// Loaded reports whether the named vocabulary has been loaded (it never
+// triggers a load).
+func Loaded(name string) bool {
+	loadedMu.Lock()
+	defer loadedMu.Unlock()
+	return loaded[name]
+}
+
+var (
+	loadedMu sync.Mutex
+	loaded   = map[string]bool{}
+)
 
 // MustGet is Get that panics on error (vocabularies are embedded, so an error
 // means a broken build).
@@ -84,47 +101,54 @@ func MustGet(name string) *Encoding {
 	return e
 }
 
-func load(name string) (*Encoding, error) {
-	pat, ok := patterns[name]
-	if !ok {
-		return nil, fmt.Errorf("tokenizer: unknown encoding %q", name)
+func load(name, gz string) (*Encoding, error) {
+	zr, err := gzip.NewReader(bytes.NewReader([]byte(gz)))
+	if err != nil {
+		return nil, fmt.Errorf("tokenizer: %s: %w", name, err)
 	}
-	data := embedded[name]
-	if len(data) < 8 || string(data[:4]) != "TKV1" {
+	data, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, fmt.Errorf("tokenizer: %s: %w", name, err)
+	}
+	if len(data) < 8 || string(data[:4]) != "TKV2" {
 		return nil, fmt.Errorf("tokenizer: bad data file for %s", name)
 	}
-	n := int(le32(data, 4))
-	offEnd := 8 + 4*(n+1)
-	if offEnd > len(data) {
+	n := int(binary.LittleEndian.Uint32(data[4:8]))
+	lensEnd := 8 + n
+	if lensEnd > len(data) {
 		return nil, fmt.Errorf("tokenizer: truncated data file for %s", name)
 	}
-	re, err := regexp2.Compile(pat, regexp2.None)
+	offsets := make([]uint32, n+1)
+	off := uint32(0)
+	for i, l := range data[8:lensEnd] {
+		offsets[i] = off
+		off += uint32(l)
+	}
+	offsets[n] = off
+	tokens := data[lensEnd:]
+	if int(off) != len(tokens) {
+		return nil, fmt.Errorf("tokenizer: corrupt data file for %s", name)
+	}
+	re, err := regexp2.Compile(patterns[name], regexp2.None)
 	if err != nil {
 		return nil, err
 	}
 	e := &Encoding{
 		name:    name,
-		offsets: data[8:offEnd],
-		tokens:  data[offEnd:],
+		offsets: offsets,
+		tokens:  string(tokens),
 		n:       n,
 		seed:    maphash.MakeSeed(),
 		re:      re,
 	}
-	if int(e.offset(n)) != len(e.tokens) {
-		return nil, fmt.Errorf("tokenizer: corrupt data file for %s", name)
-	}
 	e.buildIndex()
+	loadedMu.Lock()
+	loaded[name] = true
+	loadedMu.Unlock()
 	return e, nil
 }
 
-func le32(s string, i int) uint32 {
-	return binary.LittleEndian.Uint32([]byte{s[i], s[i+1], s[i+2], s[i+3]})
-}
-
-func (e *Encoding) offset(i int) uint32 {
-	o := e.offsets[4*i:]
-	return uint32(o[0]) | uint32(o[1])<<8 | uint32(o[2])<<16 | uint32(o[3])<<24
-}
+func (e *Encoding) offset(i int) uint32 { return e.offsets[i] }
 
 func (e *Encoding) token(rank uint32) string {
 	return e.tokens[e.offset(int(rank)):e.offset(int(rank)+1)]

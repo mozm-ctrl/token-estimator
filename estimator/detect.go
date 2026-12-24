@@ -43,6 +43,20 @@ func eachBlock(messages any, fn func(block *Object) bool) {
 	}
 }
 
+// HasKnownFormat reports whether body carries input in a shape one of the
+// providers uses: a `messages` array (OpenAI / Claude), a top-level `system`
+// (Claude), or `contents` / `systemInstruction` (Gemini).
+func HasKnownFormat(body *Object) bool {
+	if _, ok := asList(body.Get("messages")); ok {
+		return true
+	}
+	switch body.Get("contents").(type) {
+	case []any, *Object:
+		return true
+	}
+	return body.Has("system") || body.Has("systemInstruction") || body.Has("system_instruction")
+}
+
 // DetectProvider applies the format rules (first match wins):
 //
 //  1. contents[].parts present                                 -> gemini

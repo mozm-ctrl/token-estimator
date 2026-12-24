@@ -49,7 +49,7 @@ type cachedSize struct {
 type Context struct {
 	Settings      Settings
 	HTTP          *http.Client
-	VideoDuration *float64
+	VideoDuration *float64 // ?video_duration=, else the body's top-level video_duration
 	Warnings      []string
 
 	ctx        context.Context
@@ -64,6 +64,18 @@ func (c *Context) Warn(msg string) {
 		}
 	}
 	c.Warnings = append(c.Warnings, msg)
+}
+
+// videoPartTypes are content-part types that carry video. OpenAI and Claude
+// do not accept video input, so these parts are reported, not counted.
+var videoPartTypes = map[string]bool{"video_url": true, "input_video": true, "video": true}
+
+func isVideoPart(part *Object) bool {
+	return videoPartTypes[str(part.Get("type"))] || part.Has("video_url")
+}
+
+func warnUnsupportedVideo(c *Context, platform string) {
+	c.Warn(platform + " does not support video input; video content was not counted.")
 }
 
 type localEstimate struct {

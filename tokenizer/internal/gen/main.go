@@ -1,18 +1,21 @@
 // Command gen converts tiktoken vocabulary files (base64 token + rank per
-// line) into the compact binary format read by package tokenizer.
+// line) into the gzip-compressed binary format embedded by package tokenizer.
 //
-// Format (little endian):
+// Format before compression (little endian):
 //
-//	magic "TKV1" | uint32 n | uint32 offsets[n+1] | token bytes
+//	magic "TKV2" | uint32 n | uint8 len[n] | token bytes
 //
-// Token i occupies bytes[offsets[i]:offsets[i+1]] and has rank i.
+// Token i has rank i and occupies the len[i] bytes after token i-1 (every
+// tiktoken token is 1..255 bytes long). Storing lengths instead of offsets
+// keeps the file small; the loader rebuilds offsets when it decompresses.
 //
-//	go run ./tokenizer/internal/gen <in.tiktoken> <out.bin>
+//	go run ./tokenizer/internal/gen <in.tiktoken> <out.bin.gz>
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -23,7 +26,7 @@ import (
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: gen <in.tiktoken> <out.bin>")
+		fmt.Fprintln(os.Stderr, "usage: gen <in.tiktoken> <out.bin.gz>")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2]); err != nil {
@@ -68,20 +71,31 @@ func run(in, out string) error {
 		return err
 	}
 
-	var buf bytes.Buffer
-	buf.WriteString("TKV1")
-	le := binary.LittleEndian
+	var raw bytes.Buffer
+	raw.WriteString("TKV2")
 	var u32 [4]byte
-	put := func(v uint32) { le.PutUint32(u32[:], v); buf.Write(u32[:]) }
-	put(uint32(len(tokens)))
-	off := uint32(0)
-	for _, t := range tokens {
-		put(off)
-		off += uint32(len(t))
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(tokens)))
+	raw.Write(u32[:])
+	for i, t := range tokens {
+		if len(t) == 0 || len(t) > 255 {
+			return fmt.Errorf("token %d has length %d; format needs 1..255", i, len(t))
+		}
+		raw.WriteByte(byte(len(t)))
 	}
-	put(off)
 	for _, t := range tokens {
-		buf.Write(t)
+		raw.Write(t)
+	}
+
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return err
+	}
+	if _, err := zw.Write(raw.Bytes()); err != nil {
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		return err
 	}
 	return os.WriteFile(out, buf.Bytes(), 0o644)
 }

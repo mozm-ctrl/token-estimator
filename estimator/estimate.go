@@ -27,6 +27,21 @@ type ErrNotObject struct{}
 
 func (ErrNotObject) Error() string { return "Request body must be a JSON object." }
 
+// ErrUnrecognizedFormat is returned when the body has none of the fields that
+// carry a request's input (OpenAI / Claude `messages`, Claude `system`, Gemini
+// `contents` / `systemInstruction`), so there is nothing to count.
+type ErrUnrecognizedFormat struct{}
+
+func (ErrUnrecognizedFormat) Error() string {
+	return "Unrecognized request format: expected an OpenAI or Claude body with a `messages` array, " +
+		"or a Gemini body with `contents`. Nothing to count."
+}
+
+// ErrInvalidField is returned for a body field with an unusable value.
+type ErrInvalidField struct{ Field, Reason string }
+
+func (e *ErrInvalidField) Error() string { return e.Field + " " + e.Reason }
+
 var defaultHTTPClient = &http.Client{}
 
 // Estimate runs: detect provider -> local estimate -> (optional) official API.
@@ -62,6 +77,11 @@ func Estimate(ctx context.Context, body *Object, opts Options) (*Result, error) 
 	} else {
 		provider = DetectProvider(body)
 	}
+	// Detect format first, then count: a body without messages / contents has
+	// nothing a provider would bill, so report it instead of returning 0.
+	if !HasKnownFormat(body) {
+		return nil, ErrUnrecognizedFormat{}
+	}
 
 	var local localEstimate
 	switch provider {
@@ -70,6 +90,9 @@ func Estimate(ctx context.Context, body *Object, opts Options) (*Result, error) 
 	case "claude":
 		local = estimateClaude(body, c)
 	case "gemini":
+		if err := c.loadBodyVideoDuration(body); err != nil {
+			return nil, err
+		}
 		local = estimateGemini(body, c)
 	}
 

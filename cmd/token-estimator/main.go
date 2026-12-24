@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"token-estimator/estimator"
 	"token-estimator/server"
 )
 
@@ -29,8 +28,6 @@ func main() {
 	}
 	addr := flag.String("addr", defaultAddr, "listen address")
 	flag.Parse()
-
-	estimator.WarmUp()
 
 	srv := &http.Server{
 		Addr:              *addr,
